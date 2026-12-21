@@ -1,0 +1,388 @@
+"""FastAPI tabanli AI Futbol Taktik Analiz arka ucu (iPhone Safari ve uzak hosting uyumlu)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import shutil
+import threading
+import time
+import uuid
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.analyzer import AnalysisConfig, AnalysisProgress, FootballTacticalAnalyzer
+from backend.analyzer.detector import resolve_device
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STORAGE_DIR = Path(
+    os.getenv("STORAGE_DIR", str(BASE_DIR / "backend" / "storage" / "jobs"))
+)
+FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
+STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+ALLOWED_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
+MIME_TO_EXTENSION = {
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/x-m4v": ".m4v",
+    "video/webm": ".webm",
+    "video/x-msvideo": ".avi",
+    "video/x-matroska": ".mkv",
+}
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
+MAX_STORED_JOBS = int(os.getenv("MAX_STORED_JOBS", "12"))
+JOB_TTL_SECONDS = int(os.getenv("JOB_TTL_SECONDS", "7200"))
+
+
+def _parse_cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS", "*").strip()
+    if not raw or raw == "*":
+        return ["*"]
+    origins = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    return origins or ["*"]
+
+
+@dataclass
+class JobRecord:
+    job_id: str
+    filename: str
+    input_path: Path
+    output_path: Path
+    config: AnalysisConfig
+    status: str = "queued"
+    stage: str = "queued"
+    message: str = "Video siraya alindi..."
+    progress_percent: float = 0.0
+    current_frame: int = 0
+    total_frames: int = 0
+    active_players: int = 0
+    unique_players: int = 0
+    created_ts: float = field(default_factory=time.time)
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+    def to_response(self) -> dict[str, Any]:
+        return {
+            "job_id": self.job_id,
+            "status": self.status,
+            "stage": self.stage,
+            "message": self.message,
+            "progress_percent": self.progress_percent,
+            "current_frame": self.current_frame,
+            "total_frames": self.total_frames,
+            "active_players": self.active_players,
+            "unique_players": self.unique_players,
+            "filename": self.filename,
+            "created_at": self.created_at,
+            "result": self.result,
+            "error": self.error,
+            "video_url": (
+                f"/api/jobs/{self.job_id}/video"
+                if self.status == "completed"
+                else None
+            ),
+            "download_url": (
+                f"/api/jobs/{self.job_id}/download"
+                if self.status == "completed"
+                else None
+            ),
+        }
+
+
+jobs_lock = threading.Lock()
+jobs_store: dict[str, JobRecord] = {}
+executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="taktik-worker")
+
+
+def _sanitize_filename(raw_name: str) -> str:
+    stem = Path(raw_name).stem or "futbol_video"
+    clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", stem).strip("_")
+    return (clean or "futbol_video")[:48]
+
+
+def _resolve_upload_extension(filename: str | None, content_type: str | None) -> str:
+    """iPhone Safari .MOV / video/quicktime dahil uzantiyi guvenli bicimde belirler."""
+    ext = Path(filename or "").suffix.lower()
+    if ext in ALLOWED_EXTENSIONS:
+        return ext
+
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ctype in MIME_TO_EXTENSION:
+        return MIME_TO_EXTENSION[ctype]
+
+    if not ext and ctype.startswith("video/"):
+        return ".mp4"
+
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"Desteklenmeyen dosya formati ({ext or ctype or 'bilinmiyor'}). "
+            "Lutfen MP4 veya MOV (iPhone) videosu yukleyin."
+        ),
+    )
+
+
+def _cleanup_old_jobs() -> None:
+    """Ucretsiz sunucu disk alanini korumak icin eski tamamlanmis isleri temizler."""
+    now = time.time()
+    removable_dirs: list[Path] = []
+    with jobs_lock:
+        finished = [
+            job
+            for job in jobs_store.values()
+            if job.status in ("completed", "failed")
+        ]
+        finished.sort(key=lambda j: j.created_ts)
+
+        to_remove: set[str] = set()
+        for job in finished:
+            if now - job.created_ts > JOB_TTL_SECONDS:
+                to_remove.add(job.job_id)
+
+        excess = len(finished) - MAX_STORED_JOBS
+        if excess > 0:
+            for job in finished[:excess]:
+                to_remove.add(job.job_id)
+
+        for jid in to_remove:
+            removed = jobs_store.pop(jid, None)
+            if removed is not None:
+                removable_dirs.append(removed.input_path.parent)
+
+    for folder in removable_dirs:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _run_analysis_job(job_id: str) -> None:
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+        if job is None:
+            return
+        job.status = "processing"
+        job.stage = "preparing"
+        job.message = "Analiz motoru baslatiliyor..."
+        job.progress_percent = 1.0
+
+    def on_progress(p: AnalysisProgress) -> None:
+        with jobs_lock:
+            current = jobs_store.get(job_id)
+            if current is None:
+                return
+            current.stage = p.stage
+            current.message = p.message
+            current.progress_percent = p.progress_percent
+            current.current_frame = p.current_frame
+            current.total_frames = p.total_frames
+            current.active_players = p.active_players
+            current.unique_players = p.unique_players
+
+    try:
+        analyzer = FootballTacticalAnalyzer(job.config)
+        result = analyzer.analyze_video(
+            input_path=job.input_path,
+            output_path=job.output_path,
+            on_progress=on_progress,
+        )
+        with jobs_lock:
+            current = jobs_store[job_id]
+            current.status = "completed"
+            current.stage = "completed"
+            current.message = "Analiz tamamlandi! Video izlemeye ve indirmeye hazir."
+            current.progress_percent = 100.0
+            current.result = result.to_dict()
+    except Exception as exc:
+        with jobs_lock:
+            current = jobs_store[job_id]
+            current.status = "failed"
+            current.stage = "failed"
+            current.error = str(exc)
+            current.message = f"Analiz sirasinda hata olustu: {exc}"
+    finally:
+        _cleanup_old_jobs()
+
+
+app = FastAPI(
+    title="AI Futbol Taktik Analiz API",
+    description="Acik kaynak YOLO + ByteTrack + OpenCV futbol video analiz servisi",
+    version="1.1.0",
+)
+
+cors_origins = _parse_cors_origins()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=[
+        "Content-Disposition",
+        "Content-Range",
+        "Accept-Ranges",
+        "Content-Length",
+    ],
+    max_age=3600,
+)
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "device": resolve_device("auto"),
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "model": os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        "max_upload_mb": MAX_UPLOAD_MB,
+    }
+
+
+@app.post("/api/analyze", status_code=202)
+async def create_analysis_job(
+    file: UploadFile = File(...),
+    draw_circles: bool = Form(True),
+    draw_ids: bool = Form(True),
+    draw_arrows: bool = Form(True),
+    draw_trails: bool = Form(True),
+    draw_hud: bool = Form(True),
+    preserve_audio: bool = Form(True),
+    conf_threshold: float = Form(0.25),
+    max_duration_sec: float = Form(30.0),
+) -> dict[str, Any]:
+    _cleanup_old_jobs()
+
+    raw_filename = file.filename or "iphone_video.mov"
+    ext = _resolve_upload_extension(raw_filename, file.content_type)
+
+    conf_clamped = max(0.10, min(0.85, float(conf_threshold)))
+    dur_clamped = max(0.0, min(120.0, float(max_duration_sec)))
+
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = STORAGE_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_stem = _sanitize_filename(raw_filename)
+    input_path = job_dir / f"input_{safe_stem}{ext}"
+    output_path = job_dir / f"taktik_{safe_stem}.mp4"
+
+    total_bytes = 0
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    try:
+        with input_path.open("wb") as out_file:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Video boyutu cok buyuk (maksimum {MAX_UPLOAD_MB} MB).",
+                    )
+                out_file.write(chunk)
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    finally:
+        await file.close()
+
+    if total_bytes == 0:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="Yuklenen video dosyasi bos.")
+
+    config = AnalysisConfig(
+        model_name=os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        conf_threshold=conf_clamped,
+        max_duration_sec=dur_clamped,
+        draw_circles=draw_circles,
+        draw_ids=draw_ids,
+        draw_arrows=draw_arrows,
+        draw_trails=draw_trails,
+        draw_hud=draw_hud,
+        preserve_audio=preserve_audio,
+    )
+
+    job = JobRecord(
+        job_id=job_id,
+        filename=raw_filename,
+        input_path=input_path,
+        output_path=output_path,
+        config=config,
+    )
+    with jobs_lock:
+        jobs_store[job_id] = job
+
+    executor.submit(_run_analysis_job, job_id)
+    return job.to_response()
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_status(job_id: str) -> dict[str, Any]:
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analiz gorevi bulunamadi.")
+        return job.to_response()
+
+
+@app.get("/api/jobs/{job_id}/video")
+@app.head("/api/jobs/{job_id}/video")
+def stream_processed_video(job_id: str) -> FileResponse:
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+    if job is None or job.status != "completed" or not job.output_path.exists():
+        raise HTTPException(status_code=404, detail="Islenmis video henuz hazir degil.")
+
+    return FileResponse(
+        path=job.output_path,
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+    )
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download_processed_video(job_id: str) -> FileResponse:
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+    if job is None or job.status != "completed" or not job.output_path.exists():
+        raise HTTPException(status_code=404, detail="Indirilecek video bulunamadi.")
+
+    download_name = f"taktik_analiz_{_sanitize_filename(job.filename)}.mp4"
+    return FileResponse(
+        path=job.output_path,
+        media_type="video/mp4",
+        filename=download_name,
+        headers={
+            "Cache-Control": "no-store",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+    )
+
+
+if FRONTEND_DIST_DIR.exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Uc nokta bulunamadi.")
+        candidate = FRONTEND_DIST_DIR / full_path
+        if full_path and candidate.exists() and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST_DIR / "index.html")

@@ -1,0 +1,68 @@
+export interface AnalysisOptions {
+  drawCircles: boolean
+  drawIds: boolean
+  drawArrows: boolean
+  drawTrails: boolean
+  drawHud: boolean
+  preserveAudio: boolean
+  confThreshold: number
+  maxDurationSec: number
+}
+
+export interface UploadProgressInfo {
+  percent: number
+  loadedBytes: number
+  totalBytes: number
+}
+
+export interface HealthResponse {
+  status: string
+  device: string
+  ffmpeg: boolean
+  model: string
+  max_upload_mb?: number
+}
+
+export interface PlayerSummary {
+  track_id: number
+  frames_visible: number
+  distance_px: number
+  avg_speed_px_per_sec: number
+  color_hex: string
+}
+
+export interface AnalysisResult {
+  input_path: string
+  output_path: string
+  width: number
+  height: number
+  fps: number
+  total_frames_processed: number
+  duration_sec: number
+  processing_time_sec: number
+  unique_players_tracked: number
+  max_simultaneous_players: number
+  avg_players_per_frame: number
+  audio_preserved: boolean
+  device_used: string
+  model_used: string
+  top_players: PlayerSummary[]
+}
+
+export interface JobStatusResponse {
+  job_id: string
+  status: 'queued' | 'processing' | 'completed' | 'failed'
+  stage: string
+  message: string
+  progress_percent: number
+  current_frame: number
+  total_frames: number
+  active_players: number
+  unique_players: number
+  filename: string
+  created_at: string
+  result: AnalysisResult | null
+  error: string | null
+  video_url: string | null
+  download_url: string | null
+}

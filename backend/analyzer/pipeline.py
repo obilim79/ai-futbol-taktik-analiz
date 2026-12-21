@@ -1,0 +1,221 @@
+"""Uctan uca futbol video taktik analiz hatti (pipeline)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import time
+from typing import Callable
+
+import cv2
+
+from .config import AnalysisConfig, AnalysisProgress, AnalysisResult
+from .detector import PlayerDetectorTracker
+from .renderer import TacticalRenderer
+from .tracker_state import TrackerStateManager
+from .video_io import (
+    compute_output_dimensions,
+    ensure_opencv_readable_video,
+    finalize_mp4_with_ffmpeg,
+    read_video_metadata,
+)
+
+ProgressCallback = Callable[[AnalysisProgress], None]
+
+
+class FootballTacticalAnalyzer:
+    """YOLO + ByteTrack + OpenCV + FFmpeg tabanli moduler futbol analiz motoru."""
+
+    def __init__(self, config: AnalysisConfig | None = None) -> None:
+        self.config = config or AnalysisConfig()
+        self.detector = PlayerDetectorTracker(self.config)
+
+    def analyze_video(
+        self,
+        input_path: str | Path,
+        output_path: str | Path,
+        on_progress: ProgressCallback | None = None,
+    ) -> AnalysisResult:
+        """Girilen futbol videosunu analiz eder ve taktik isaretli MP4 uretir."""
+        start_time = time.perf_counter()
+        in_path = Path(input_path)
+        out_path = Path(output_path)
+
+        if not in_path.exists():
+            raise FileNotFoundError(f"Girdi videosu bulunamadi: {in_path}")
+
+        self._emit(
+            on_progress,
+            AnalysisProgress(
+                stage="preparing",
+                message="Video inceleniyor ve yapay zeka modeli hazirlaniyor...",
+                progress_percent=2.0,
+            ),
+        )
+
+        # Modeli yukle ve her video icin ByteTrack durumunu temiz baslat
+        self.detector.load()
+        self.detector.reset_tracker()
+
+        state_manager = TrackerStateManager(self.config)
+        renderer = TacticalRenderer(self.config)
+
+        frames_processed = 0
+        max_simultaneous = 0
+        total_player_instances = 0
+
+        with tempfile.TemporaryDirectory(prefix="futbol_analiz_") as tmp_dir:
+            readable_path = ensure_opencv_readable_video(
+                in_path, tmp_dir, max_duration_sec=self.config.max_duration_sec
+            )
+            meta = read_video_metadata(readable_path)
+            out_w, out_h = compute_output_dimensions(
+                meta.width, meta.height, self.config.max_width
+            )
+
+            max_frames = meta.frame_count
+            if self.config.max_duration_sec > 0:
+                limit_frames = int(round(self.config.max_duration_sec * meta.fps))
+                if max_frames > 0:
+                    max_frames = min(max_frames, limit_frames)
+                else:
+                    max_frames = limit_frames
+
+            cap = cv2.VideoCapture(str(readable_path))
+            if not cap.isOpened():
+                raise ValueError(f"Video akisi acilamadi: {in_path}")
+
+            raw_mp4 = Path(tmp_dir) / "raw_annotated.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(str(raw_mp4), fourcc, meta.fps, (out_w, out_h))
+            if not writer.isOpened():
+                cap.release()
+                raise RuntimeError("OpenCV VideoWriter baslatilamadi.")
+
+            try:
+                while True:
+                    if max_frames > 0 and frames_processed >= max_frames:
+                        break
+                    ret, frame = cap.read()
+                    if not ret:
+                        break
+
+                    if frame.shape[1] != out_w or frame.shape[0] != out_h:
+                        frame = cv2.resize(
+                            frame, (out_w, out_h), interpolation=cv2.INTER_AREA
+                        )
+
+                    detections = self.detector.track_frame(frame)
+                    active_players = state_manager.update(
+                        frames_processed, detections.players
+                    )
+
+                    annotated = renderer.render_frame(
+                        frame=frame,
+                        players=active_players,
+                        balls=detections.balls,
+                        frame_idx=frames_processed,
+                        fps=meta.fps,
+                        unique_total=state_manager.unique_player_count,
+                    )
+                    writer.write(annotated)
+
+                    frames_processed += 1
+                    active_n = len(active_players)
+                    total_player_instances += active_n
+                    if active_n > max_simultaneous:
+                        max_simultaneous = active_n
+
+                    # Ilerleme bilgisini duzenli raporla (%5 - %88 arasi kare isleme)
+                    if frames_processed == 1 or frames_processed % 3 == 0:
+                        if max_frames > 0:
+                            ratio = min(1.0, frames_processed / max_frames)
+                            pct = 5.0 + ratio * 83.0
+                        else:
+                            pct = 50.0
+                        self._emit(
+                            on_progress,
+                            AnalysisProgress(
+                                stage="analyzing",
+                                message=(
+                                    f"Oyuncular tespit ve takip ediliyor "
+                                    f"({frames_processed}/{max_frames or '?'} kare)..."
+                                ),
+                                progress_percent=round(pct, 1),
+                                current_frame=frames_processed,
+                                total_frames=max_frames,
+                                active_players=active_n,
+                                unique_players=state_manager.unique_player_count,
+                            ),
+                        )
+            finally:
+                cap.release()
+                writer.release()
+
+            if frames_processed == 0:
+                raise ValueError("Videodan hicbir kare okunamadi.")
+
+            self._emit(
+                on_progress,
+                AnalysisProgress(
+                    stage="encoding",
+                    message="iPhone uyumlu MP4 olusturuluyor ve ses aktariliyor...",
+                    progress_percent=91.0,
+                    current_frame=frames_processed,
+                    total_frames=frames_processed,
+                    active_players=0,
+                    unique_players=state_manager.unique_player_count,
+                ),
+            )
+
+            actual_duration = frames_processed / meta.fps if meta.fps > 0 else 0.0
+            audio_preserved = finalize_mp4_with_ffmpeg(
+                raw_video_path=raw_mp4,
+                source_video_path=in_path,
+                final_output_path=out_path,
+                preserve_audio=self.config.preserve_audio,
+                max_duration_sec=actual_duration if self.config.max_duration_sec > 0 else 0.0,
+            )
+
+        elapsed = time.perf_counter() - start_time
+        avg_players = (
+            total_player_instances / frames_processed if frames_processed > 0 else 0.0
+        )
+
+        self._emit(
+            on_progress,
+            AnalysisProgress(
+                stage="completed",
+                message="Analiz tamamlandi! Video indirmeye hazir.",
+                progress_percent=100.0,
+                current_frame=frames_processed,
+                total_frames=frames_processed,
+                active_players=0,
+                unique_players=state_manager.unique_player_count,
+            ),
+        )
+
+        return AnalysisResult(
+            input_path=str(in_path),
+            output_path=str(out_path),
+            width=out_w,
+            height=out_h,
+            fps=round(meta.fps, 2),
+            total_frames_processed=frames_processed,
+            duration_sec=round(actual_duration, 2),
+            processing_time_sec=round(elapsed, 2),
+            unique_players_tracked=state_manager.unique_player_count,
+            max_simultaneous_players=max_simultaneous,
+            avg_players_per_frame=round(avg_players, 2),
+            audio_preserved=audio_preserved,
+            device_used=self.detector.device,
+            model_used=self.config.model_name,
+            top_players=state_manager.build_summaries(meta.fps),
+        )
+
+    @staticmethod
+    def _emit(
+        callback: ProgressCallback | None, progress: AnalysisProgress
+    ) -> None:
+        if callback is not None:
+            callback(progress)

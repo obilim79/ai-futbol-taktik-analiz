@@ -1,0 +1,765 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  checkBackendHealth,
+  fetchJobStatus,
+  getApiBaseUrl,
+  getEnvApiBaseUrl,
+  resolveApiUrl,
+  setRuntimeApiBaseUrl,
+  uploadVideoForAnalysis,
+} from './api'
+import type {
+  AnalysisOptions,
+  HealthResponse,
+  JobStatusResponse,
+  UploadProgressInfo,
+} from './types'
+
+const DEFAULT_OPTIONS: AnalysisOptions = {
+  drawCircles: true,
+  drawIds: true,
+  drawArrows: true,
+  drawTrails: true,
+  drawHud: true,
+  preserveAudio: true,
+  confThreshold: 0.25,
+  maxDurationSec: 30,
+}
+
+const DURATION_CHOICES = [
+  { label: '15 sn', value: 15 },
+  { label: '30 sn', value: 30 },
+  { label: '60 sn', value: 60 },
+  { label: 'Tümü', value: 0 },
+]
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(0)} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatDuration(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec)) return '—'
+  const m = Math.floor(sec / 60)
+  const s = Math.round(sec % 60)
+  return m > 0 ? `${m} dk ${s} sn` : `${s} sn`
+}
+
+export default function App() {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [videoDuration, setVideoDuration] = useState<number | null>(null)
+  const [isDragging, setIsDragging] = useState(false)
+  const [options, setOptions] = useState<AnalysisOptions>(DEFAULT_OPTIONS)
+
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl())
+  const [apiInput, setApiInput] = useState<string>(() => getApiBaseUrl())
+  const [showServerConfig, setShowServerConfig] = useState(false)
+  const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking')
+  const [serverHealth, setServerHealth] = useState<HealthResponse | null>(null)
+  const [serverError, setServerError] = useState<string | null>(null)
+
+  const [phase, setPhase] = useState<'idle' | 'uploading' | 'analyzing' | 'completed'>('idle')
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressInfo>({
+    percent: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+  })
+  const [job, setJob] = useState<JobStatusResponse | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
+
+  const verifyConnection = useCallback(async (targetUrl?: string) => {
+    setServerStatus('checking')
+    setServerError(null)
+    try {
+      const info = await checkBackendHealth(targetUrl)
+      setServerHealth(info)
+      setServerStatus('online')
+    } catch (err) {
+      setServerHealth(null)
+      setServerStatus('offline')
+      setServerError(
+        err instanceof Error ? err.message : 'Sunucuya ulaşılamadı.',
+      )
+    }
+  }, [])
+
+  useEffect(() => {
+    void verifyConnection(apiBaseUrl)
+  }, [apiBaseUrl, verifyConnection])
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
+      if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current)
+    }
+  }, [previewUrl])
+
+  const handleSaveServerUrl = (e: React.FormEvent) => {
+    e.preventDefault()
+    const saved = setRuntimeApiBaseUrl(apiInput)
+    setApiBaseUrl(saved)
+    setApiInput(saved)
+    void verifyConnection(saved)
+  }
+
+  const handleResetServerUrl = () => {
+    setRuntimeApiBaseUrl('')
+    const fallback = getEnvApiBaseUrl()
+    setApiBaseUrl(fallback)
+    setApiInput(fallback)
+    void verifyConnection(fallback)
+  }
+
+  const handleFileSelect = (file: File | null) => {
+    if (!file) return
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    const objectUrl = URL.createObjectURL(file)
+    setSelectedFile(file)
+    setPreviewUrl(objectUrl)
+    setVideoDuration(null)
+    setJob(null)
+    setErrorMsg(null)
+    setPhase('idle')
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault()
+    setIsDragging(false)
+    const dropped = e.dataTransfer.files?.[0]
+    if (dropped) handleFileSelect(dropped)
+  }
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }
+
+  const handleStartAnalysis = async () => {
+    if (!selectedFile) return
+    setErrorMsg(null)
+    setJob(null)
+    setUploadProgress({ percent: 0, loadedBytes: 0, totalBytes: selectedFile.size })
+    setPhase('uploading')
+
+    try {
+      const createdJob = await uploadVideoForAnalysis(
+        selectedFile,
+        options,
+        (info) => setUploadProgress(info),
+      )
+      setServerStatus('online')
+      setJob(createdJob)
+      setPhase('analyzing')
+
+      stopPolling()
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const latest = await fetchJobStatus(createdJob.job_id)
+          setJob(latest)
+          if (latest.status === 'completed') {
+            stopPolling()
+            setPhase('completed')
+          } else if (latest.status === 'failed') {
+            stopPolling()
+            setPhase('idle')
+            setErrorMsg(latest.error || latest.message || 'Analiz başarısız oldu.')
+          }
+        } catch (pollErr) {
+          stopPolling()
+          setPhase('idle')
+          setErrorMsg(
+            pollErr instanceof Error ? pollErr.message : 'Durum takibi kesildi.',
+          )
+        }
+      }, 900)
+    } catch (err) {
+      setPhase('idle')
+      setShowServerConfig(true)
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Video yüklenirken hata oluştu.',
+      )
+    }
+  }
+
+  const handleReset = () => {
+    stopPolling()
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    setSelectedFile(null)
+    setPreviewUrl(null)
+    setVideoDuration(null)
+    setJob(null)
+    setErrorMsg(null)
+    setUploadProgress({ percent: 0, loadedBytes: 0, totalBytes: 0 })
+    setPhase('idle')
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const isBusy = phase === 'uploading' || phase === 'analyzing'
+  const displayedProgress =
+    phase === 'uploading'
+      ? uploadProgress.percent
+      : Math.round(job?.progress_percent ?? 0)
+
+  const stageLabel =
+    phase === 'uploading'
+      ? 'Video Yükleniyor'
+      : job?.stage === 'encoding'
+        ? 'MP4 Oluşturuluyor'
+        : job?.stage === 'analyzing'
+          ? 'Oyuncular Analiz Ediliyor'
+          : 'Hazırlanıyor'
+
+  const resolvedVideoUrl =
+    job?.video_url ? resolveApiUrl(job.video_url, apiBaseUrl) : null
+  const resolvedDownloadUrl =
+    job?.download_url ? resolveApiUrl(job.download_url, apiBaseUrl) : null
+
+  return (
+    <main className="app-shell">
+      <header className="app-header">
+        <div className="brand-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <rect
+              x="2.5"
+              y="4.5"
+              width="19"
+              height="15"
+              rx="2.5"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            />
+            <line
+              x1="12"
+              y1="4.5"
+              x2="12"
+              y2="19.5"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+            <circle cx="12" cy="12" r="2.7" stroke="currentColor" strokeWidth="1.5" />
+            <path
+              d="M6.5 9.5L9.5 12M9.5 12H7.2M9.5 12V9.7"
+              stroke="#4ade80"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+        <div>
+          <h1 className="app-title">Futbol Taktik Analiz</h1>
+          <p className="app-subtitle">
+            Maç videonuzu yükleyin; oyuncular otomatik tespit edilsin, takip
+            numaraları, renkli daireler ve hareket yönü okları eklensin.
+          </p>
+        </div>
+      </header>
+
+      {/* Sunucu Bağlantı Durumu */}
+      <section className="server-bar" aria-label="Sunucu bağlantı durumu">
+        <div className="server-bar-top">
+          <div className="server-status-wrap">
+            <span
+              className={`status-dot status-${serverStatus}`}
+              aria-hidden="true"
+            />
+            <span className="server-status-text" id="server-status-text">
+              {serverStatus === 'online'
+                ? `Analiz Sunucusu Hazır${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                : serverStatus === 'checking'
+                  ? 'Sunucu kontrol ediliyor...'
+                  : 'Sunucu bağlantısı gerekli'}
+            </span>
+          </div>
+          <button
+            type="button"
+            id="toggle-server-config-btn"
+            className="server-toggle-btn"
+            onClick={() => setShowServerConfig((prev) => !prev)}
+          >
+            {showServerConfig ? 'Kapat' : 'Sunucu Ayarı'}
+          </button>
+        </div>
+
+        {(showServerConfig || serverStatus === 'offline') && (
+          <form className="server-form" onSubmit={handleSaveServerUrl}>
+            <label htmlFor="api-base-input" className="server-form-label">
+              Analiz Sunucusu Adresi (ör. Google Colab HTTPS adresi)
+            </label>
+            <div className="server-input-row">
+              <input
+                id="api-base-input"
+                type="url"
+                inputMode="url"
+                placeholder="https://ornek.trycloudflare.com"
+                value={apiInput}
+                onChange={(e) => setApiInput(e.target.value)}
+                className="server-input"
+              />
+              <button
+                type="submit"
+                id="save-server-btn"
+                className="btn-secondary"
+              >
+                Bağlan
+              </button>
+            </div>
+            <div className="server-form-foot">
+              <span className="server-hint">
+                {serverError
+                  ? serverError
+                  : apiBaseUrl
+                    ? `Aktif adres: ${apiBaseUrl}`
+                    : 'Aynı alan adındaki varsayılan sunucu kullanılıyor.'}
+              </span>
+              {apiBaseUrl && (
+                <button
+                  type="button"
+                  className="server-reset-link"
+                  onClick={handleResetServerUrl}
+                >
+                  Varsayılana dön
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+      </section>
+
+      {errorMsg && (
+        <div className="error-banner" role="alert" id="error-banner">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* 1. Video Yükleme ve Önizleme */}
+      <section className="panel" aria-labelledby="upload-section-title">
+        <div className="panel-header">
+          <h2 className="panel-title" id="upload-section-title">
+            1. Maç Videosu Seç
+          </h2>
+          <span className="panel-hint">MP4 / MOV • 10-30 sn önerilir</span>
+        </div>
+
+        {!selectedFile ? (
+          <label
+            htmlFor="video-file-input"
+            className={`upload-zone${isDragging ? ' is-dragging' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault()
+              setIsDragging(true)
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+          >
+            <input
+              ref={fileInputRef}
+              id="video-file-input"
+              type="file"
+              accept="video/mp4,video/quicktime,video/*,.mp4,.mov,.m4v"
+              className="sr-input"
+              onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+            />
+            <div className="upload-icon-wrap" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M12 16V4M12 4L7.5 8.5M12 4L16.5 8.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M4 16.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+            <span className="upload-primary-text">
+              Galeriden veya Dosyalardan Video Seç
+            </span>
+            <span className="upload-secondary-text">
+              iPhone Fotoğraflar, Dosyalar uygulaması veya sürükle-bırak ile
+              MP4 / MOV futbol klibi yükleyebilirsiniz.
+            </span>
+          </label>
+        ) : (
+          <div>
+            {previewUrl && (
+              <div className="video-stage">
+                <video
+                  className="video-player"
+                  src={previewUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onLoadedMetadata={(e) => {
+                    const dur = e.currentTarget.duration
+                    if (Number.isFinite(dur)) setVideoDuration(dur)
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="file-meta-bar">
+              <div className="file-meta-info">
+                <div className="file-name">{selectedFile.name}</div>
+                <div className="file-specs">
+                  {formatFileSize(selectedFile.size)} • Süre:{' '}
+                  {formatDuration(videoDuration)}
+                </div>
+              </div>
+              <button
+                type="button"
+                id="change-video-btn"
+                className="btn-secondary"
+                disabled={isBusy}
+                onClick={handleReset}
+              >
+                Değiştir
+              </button>
+            </div>
+
+            {videoDuration !== null && videoDuration > 35 && (
+              <div className="notice-bar">
+                Video {formatDuration(videoDuration)} uzunluğunda. Hızlı sonuç
+                için aşağıdan ilk 30 saniyeyi analiz edebilir veya süreyi
+                artırabilirsiniz.
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 2. Taktik İşaretleme Seçenekleri */}
+      {phase !== 'completed' && (
+        <section className="panel" aria-labelledby="options-section-title">
+          <div className="panel-header">
+            <h2 className="panel-title" id="options-section-title">
+              2. Taktik İşaretleme Ayarları
+            </h2>
+          </div>
+
+          <div className="options-grid">
+            <label className="toggle-row">
+              <span className="toggle-label">Renkli Oyuncu Daireleri</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.drawCircles}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, drawCircles: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+
+            <label className="toggle-row">
+              <span className="toggle-label">Takip Numaraları (#ID)</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.drawIds}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, drawIds: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+
+            <label className="toggle-row">
+              <span className="toggle-label">Hareket Yönü Okları</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.drawArrows}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, drawArrows: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+
+            <label className="toggle-row">
+              <span className="toggle-label">Hareket İzleri</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.drawTrails}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, drawTrails: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+
+            <label className="toggle-row">
+              <span className="toggle-label">Orijinal Sesi Koru</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.preserveAudio}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, preserveAudio: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+
+            <label className="toggle-row">
+              <span className="toggle-label">Üst Bilgi Şeridi</span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={options.drawHud}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    setOptions({ ...options, drawHud: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </span>
+            </label>
+          </div>
+
+          <div className="controls-stack">
+            <div className="control-block">
+              <div className="control-header">
+                <span>Algılama Güven Eşiği</span>
+                <span className="control-value">
+                  %{Math.round(options.confThreshold * 100)}
+                </span>
+              </div>
+              <input
+                id="conf-slider"
+                type="range"
+                min="0.15"
+                max="0.60"
+                step="0.05"
+                value={options.confThreshold}
+                disabled={isBusy}
+                className="range-slider"
+                onChange={(e) =>
+                  setOptions({
+                    ...options,
+                    confThreshold: parseFloat(e.target.value),
+                  })
+                }
+              />
+            </div>
+
+            <div className="control-block">
+              <div className="control-header">
+                <span>Maksimum İşleme Süresi</span>
+                <span className="control-value">
+                  {options.maxDurationSec === 0
+                    ? 'Tüm video'
+                    : `İlk ${options.maxDurationSec} sn`}
+                </span>
+              </div>
+              <div className="segmented" role="group" aria-label="Maksimum süre">
+                {DURATION_CHOICES.map((choice) => (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    disabled={isBusy}
+                    className={`segment-btn${
+                      options.maxDurationSec === choice.value ? ' is-active' : ''
+                    }`}
+                    onClick={() =>
+                      setOptions({ ...options, maxDurationSec: choice.value })
+                    }
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="action-row">
+            <button
+              type="button"
+              id="start-analysis-btn"
+              className="btn-primary"
+              disabled={!selectedFile || isBusy}
+              onClick={handleStartAnalysis}
+            >
+              {isBusy ? 'Analiz Devam Ediyor...' : 'Analizi Başlat'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 3. İşlem İlerleme Göstergesi */}
+      {isBusy && (
+        <section
+          className="panel"
+          id="progress-panel"
+          aria-live="polite"
+          aria-label="İşlem ilerleme durumu"
+        >
+          <div className="progress-top">
+            <span className="progress-stage">{stageLabel}</span>
+            <span className="progress-pct">%{displayedProgress}</span>
+          </div>
+          <div className="progress-track">
+            <div
+              className="progress-fill"
+              style={{ width: `${Math.max(3, displayedProgress)}%` }}
+            />
+          </div>
+          <p className="progress-message">
+            {phase === 'uploading'
+              ? uploadProgress.totalBytes > 0
+                ? `Video sunucuya yükleniyor (${formatFileSize(uploadProgress.loadedBytes)} / ${formatFileSize(uploadProgress.totalBytes)})...`
+                : 'Video sunucuya aktarılıyor...'
+              : job?.message || 'Kareler işleniyor...'}
+          </p>
+
+          {phase === 'analyzing' && job && (
+            <div className="live-metrics">
+              <div className="metric-cell">
+                <div className="metric-label">Kare</div>
+                <div className="metric-value">
+                  {job.current_frame}/{job.total_frames || '—'}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-label">Aktif Oyuncu</div>
+                <div className="metric-value">{job.active_players}</div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-label">Toplam Takip</div>
+                <div className="metric-value">{job.unique_players}</div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. Sonuç Önizleme ve İndirme */}
+      {phase === 'completed' &&
+        job &&
+        job.result &&
+        resolvedVideoUrl &&
+        resolvedDownloadUrl && (
+          <section
+            className="panel"
+            id="result-panel"
+            aria-labelledby="result-section-title"
+          >
+            <div className="panel-header">
+              <h2 className="panel-title" id="result-section-title">
+                Analiz Tamamlandı
+              </h2>
+              <span className="panel-hint">
+                {job.result.width}×{job.result.height} • {job.result.fps} FPS
+              </span>
+            </div>
+
+            <div className="video-stage">
+              <video
+                id="result-video-player"
+                className="video-player"
+                src={resolvedVideoUrl}
+                controls
+                playsInline
+                preload="metadata"
+              />
+            </div>
+
+            <div className="action-row">
+              <a
+                id="download-video-btn"
+                href={resolvedDownloadUrl}
+                download
+                className="btn-primary"
+              >
+                İşlenmiş Videoyu İndir (MP4)
+              </a>
+              <button
+                type="button"
+                id="new-analysis-btn"
+                className="btn-secondary"
+                onClick={handleReset}
+              >
+                Yeni Video Analiz Et
+              </button>
+            </div>
+            <p className="ios-tip">
+              iPhone Safari’de indirilen video Dosyalar &gt; İndirilenler
+              klasörüne kaydedilir.
+            </p>
+
+            <div className="summary-grid">
+              <div className="metric-cell">
+                <div className="metric-label">Takip Edilen</div>
+                <div className="metric-value">
+                  {job.result.unique_players_tracked} oyuncu
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-label">Aynı Anda Maks.</div>
+                <div className="metric-value">
+                  {job.result.max_simultaneous_players} oyuncu
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-label">İşlem Süresi</div>
+                <div className="metric-value">
+                  {job.result.processing_time_sec} sn
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-label">Video Sesi</div>
+                <div className="metric-value">
+                  {job.result.audio_preserved ? 'Korundu' : 'Sessiz'}
+                </div>
+              </div>
+            </div>
+
+            {job.result.top_players.length > 0 && (
+              <div className="players-list">
+                <div className="panel-hint">Öne Çıkan Takip Edilen Oyuncular</div>
+                {job.result.top_players.slice(0, 6).map((p) => (
+                  <div className="player-row" key={p.track_id}>
+                    <span className="player-id-wrap">
+                      <span
+                        className="color-dot"
+                        style={{ backgroundColor: p.color_hex }}
+                      />
+                      Oyuncu #{p.track_id}
+                    </span>
+                    <span className="player-stats">
+                      {p.frames_visible} kare • {p.distance_px} px
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+    </main>
+  )
+}

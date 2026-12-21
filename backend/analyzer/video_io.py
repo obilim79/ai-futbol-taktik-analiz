@@ -1,0 +1,240 @@
+"""Video okuma, iPhone MOV/HEVC normalizasyonu ve H.264 MP4 + ses birlestirme yardimcilari."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import shutil
+import subprocess
+
+import cv2
+
+
+@dataclass
+class VideoMetadata:
+    """Kaynak video temel teknik bilgileri."""
+
+    width: int
+    height: int
+    fps: float
+    frame_count: int
+    duration_sec: float
+    has_audio: bool
+
+
+def probe_has_audio(video_path: str | Path) -> bool:
+    """ffprobe ile kaynak videoda ses kanali olup olmadigini kontrol eder."""
+    if not shutil.which("ffprobe"):
+        return False
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index",
+        "-of",
+        "csv=p=0",
+        str(video_path),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return res.returncode == 0 and bool(res.stdout.strip())
+    except Exception:
+        return False
+
+
+def _can_opencv_read_frame(video_path: str | Path) -> bool:
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return False
+    try:
+        ok, frame = cap.read()
+        return bool(ok and frame is not None and frame.size > 0)
+    finally:
+        cap.release()
+
+
+def ensure_opencv_readable_video(
+    video_path: str | Path,
+    work_dir: str | Path,
+    max_duration_sec: float = 0.0,
+) -> Path:
+    """iPhone HEVC/MOV gibi OpenCV'nin acamadigi videolari FFmpeg ile H.264 MP4'e normalleştirir."""
+    src = Path(video_path)
+    if _can_opencv_read_frame(src):
+        return src
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise ValueError(
+            "Video formati OpenCV tarafindan acilamadi ve donusturme icin FFmpeg bulunamadi."
+        )
+
+    normalized = Path(work_dir) / "normalized_input.mp4"
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(src),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-an",
+    ]
+    if max_duration_sec > 0:
+        cmd.extend(["-t", f"{max_duration_sec + 1.0:.3f}"])
+    cmd.append(str(normalized))
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if res.returncode != 0 or not _can_opencv_read_frame(normalized):
+        raise ValueError(
+            "Yuklenen video dosyasi islenemedi. Lutfen gecerli bir MP4 veya MOV videosu yukleyin."
+        )
+    return normalized
+
+
+def read_video_metadata(video_path: str | Path) -> VideoMetadata:
+    """OpenCV ve ffprobe kullanarak video meta verilerini okur."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise ValueError(f"Video dosyasi acilamadi: {video_path}")
+    try:
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = float(cap.get(cv2.CAP_PROP_FPS))
+        if fps <= 0 or fps > 240:
+            fps = 25.0
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if frame_count < 0:
+            frame_count = 0
+        duration_sec = frame_count / fps if frame_count > 0 else 0.0
+    finally:
+        cap.release()
+
+    return VideoMetadata(
+        width=width,
+        height=height,
+        fps=fps,
+        frame_count=frame_count,
+        duration_sec=duration_sec,
+        has_audio=probe_has_audio(video_path),
+    )
+
+
+def compute_output_dimensions(
+    width: int, height: int, max_width: int
+) -> tuple[int, int]:
+    """H.264 uyumlu (cift sayi) cikti genislik ve yuksekligini hesaplar."""
+    if max_width > 0 and width > max_width:
+        scale = max_width / float(width)
+        out_w = max_width
+        out_h = int(round(height * scale))
+    else:
+        out_w, out_h = width, height
+
+    # libx264 yuv420p cift boyut gerektirir
+    out_w = max(2, out_w - (out_w % 2))
+    out_h = max(2, out_h - (out_h % 2))
+    return out_w, out_h
+
+
+def finalize_mp4_with_ffmpeg(
+    raw_video_path: str | Path,
+    source_video_path: str | Path,
+    final_output_path: str | Path,
+    preserve_audio: bool = True,
+    max_duration_sec: float = 0.0,
+) -> bool:
+    """OpenCV ciktisini iPhone/Safari uyumlu H.264 MP4'e donusturur ve sesi korur.
+
+    Returns:
+        Ses kanali ciktiya basariyla eklendiyse True, aksi halde False.
+    """
+    raw_path = Path(raw_video_path)
+    src_path = Path(source_video_path)
+    out_path = Path(final_output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        shutil.copy2(raw_path, out_path)
+        return False
+
+    source_has_audio = preserve_audio and probe_has_audio(src_path)
+
+    cmd = [ffmpeg_bin, "-y", "-i", str(raw_path)]
+    if source_has_audio:
+        cmd.extend(["-i", str(src_path)])
+
+    cmd.extend(["-map", "0:v:0"])
+    if source_has_audio:
+        cmd.extend(["-map", "1:a:0"])
+
+    # iOS Safari / QuickTime tam uyumlu H.264 profili + hizli baslatma
+    cmd.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "main",
+            "-level",
+            "3.1",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "fast",
+            "-crf",
+            "23",
+            "-movflags",
+            "+faststart",
+        ]
+    )
+
+    if source_has_audio:
+        cmd.extend(["-c:a", "aac", "-b:a", "128k", "-shortest"])
+
+    if max_duration_sec > 0:
+        cmd.extend(["-t", f"{max_duration_sec:.3f}"])
+
+    cmd.append(str(out_path))
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if res.returncode != 0:
+        # Ses birlestirme basarisiz olursa sessiz H.264 ile tekrar dene
+        if source_has_audio:
+            fallback_cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(raw_path),
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "main",
+                "-level",
+                "3.1",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "fast",
+                "-crf",
+                "23",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+            res2 = subprocess.run(
+                fallback_cmd, capture_output=True, text=True, timeout=600
+            )
+            if res2.returncode == 0:
+                return False
+        raise RuntimeError(f"FFmpeg donusturme hatasi: {res.stderr[-500:]}")
+
+    return source_has_audio

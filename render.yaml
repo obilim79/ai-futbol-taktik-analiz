@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: ai-futbol-taktik-analiz-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: STORAGE_DIR
+        value: "/tmp/futbol_taktik_jobs"
+      - key: MAX_UPLOAD_MB
+        value: "150"
+      - key: YOLO_MODEL
+        value: "yolov8n.pt"
