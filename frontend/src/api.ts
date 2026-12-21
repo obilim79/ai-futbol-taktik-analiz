@@ -101,64 +101,152 @@ export async function checkBackendHealth(
   }
 }
 
-export function uploadVideoForAnalysis(
+async function _extractErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string }
+    return body.detail || fallback
+  } catch {
+    return fallback
+  }
+}
+
+async function _uploadChunkWithRetry(
+  url: string,
+  chunkBlob: Blob,
+  maxRetries = 2,
+): Promise<void> {
+  let lastError: Error | null = null
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+        },
+        body: chunkBlob,
+      })
+      if (response.ok) return
+      const msg = await _extractErrorMessage(
+        response,
+        `Parça yükleme hatası (HTTP ${response.status}).`,
+      )
+      // 4xx hatalarinda (413/400/404) tekrar deneme
+      if (response.status >= 400 && response.status < 500) {
+        throw new Error(msg)
+      }
+      lastError = new Error(msg)
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? err
+          : new Error('Yükleme sırasında bağlantı kesildi.')
+      if (attempt < maxRetries) {
+        await new Promise((r) => window.setTimeout(r, 700 * (attempt + 1)))
+      }
+    }
+  }
+  throw lastError || new Error('Video parçası yüklenemedi.')
+}
+
+export async function uploadVideoForAnalysis(
   file: File,
   options: AnalysisOptions,
   onUploadProgress: (info: UploadProgressInfo) => void,
 ): Promise<JobStatusResponse> {
-  return new Promise((resolve, reject) => {
-    const formData = new FormData()
-    formData.append('file', file, file.name || 'iphone_video.mov')
-    formData.append('draw_circles', String(options.drawCircles))
-    formData.append('draw_ids', String(options.drawIds))
-    formData.append('draw_arrows', String(options.drawArrows))
-    formData.append('draw_trails', String(options.drawTrails))
-    formData.append('draw_hud', String(options.drawHud))
-    formData.append('preserve_audio', String(options.preserveAudio))
-    formData.append('conf_threshold', String(options.confThreshold))
-    formData.append('max_duration_sec', String(options.maxDurationSec))
+  const filename = file.name || 'iphone_video.mov'
+  const totalBytes = file.size
 
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', resolveApiUrl('/api/analyze'))
+  onUploadProgress({ percent: 1, loadedBytes: 0, totalBytes })
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100))
-        onUploadProgress({
-          percent: pct,
-          loadedBytes: event.loaded,
-          totalBytes: event.total,
-        })
-      }
-    }
+  // 1. Parcali yukleme oturumu baslat
+  let initRes: Response
+  try {
+    initRes = await fetch(resolveApiUrl('/api/uploads/init'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename,
+        content_type: file.type || '',
+        total_size: totalBytes,
+      }),
+    })
+  } catch {
+    throw new Error(
+      'Analiz sunucusuna bağlanılamadı. Sunucu adresini yukarıdaki bağlantı ayarından kontrol edin.',
+    )
+  }
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as JobStatusResponse)
-        } catch {
-          reject(new Error('Sunucu yanıtı okunamadı.'))
-        }
-      } else {
-        try {
-          const errBody = JSON.parse(xhr.responseText) as { detail?: string }
-          reject(new Error(errBody.detail || `Yükleme hatası (${xhr.status})`))
-        } catch {
-          reject(new Error(`Yükleme başarısız oldu (HTTP ${xhr.status}).`))
-        }
-      }
-    }
+  if (!initRes.ok) {
+    throw new Error(
+      await _extractErrorMessage(
+        initRes,
+        `Yükleme başlatılamadı (HTTP ${initRes.status}).`,
+      ),
+    )
+  }
 
-    xhr.onerror = () => {
-      reject(
-        new Error(
-          'Analiz sunucusuna bağlanılamadı. Sunucu adresini yukarıdaki bağlantı ayarından kontrol edin.',
-        ),
-      )
-    }
+  const initData = (await initRes.json()) as {
+    upload_id: string
+    chunk_size?: number
+  }
+  const uploadId = initData.upload_id
+  const chunkSize = Math.min(
+    768_000,
+    Math.max(256_000, initData.chunk_size || 768_000),
+  )
 
-    xhr.send(formData)
-  })
+  // 2. Videoyu 1.5 MB'lik kucuk parcalar halinde gonder
+  let offset = 0
+  let chunkIndex = 0
+  while (offset < totalBytes) {
+    const end = Math.min(totalBytes, offset + chunkSize)
+    const slice = file.slice(offset, end)
+    const chunkUrl = resolveApiUrl(
+      `/api/uploads/${encodeURIComponent(uploadId)}/chunk?index=${chunkIndex}`,
+    )
+
+    await _uploadChunkWithRetry(chunkUrl, slice, 2)
+
+    offset = end
+    chunkIndex += 1
+    const pct = Math.min(99, Math.max(1, Math.round((offset / totalBytes) * 100)))
+    onUploadProgress({
+      percent: pct,
+      loadedBytes: offset,
+      totalBytes,
+    })
+  }
+
+  // 3. Yuklemeyi tamamla ve gercek YOLO+ByteTrack analizini baslat
+  const completeRes = await fetch(
+    resolveApiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/complete`),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        draw_circles: options.drawCircles,
+        draw_ids: options.drawIds,
+        draw_arrows: options.drawArrows,
+        draw_trails: options.drawTrails,
+        draw_hud: options.drawHud,
+        preserve_audio: options.preserveAudio,
+        conf_threshold: options.confThreshold,
+        max_duration_sec: options.maxDurationSec,
+      }),
+    },
+  )
+
+  if (!completeRes.ok) {
+    throw new Error(
+      await _extractErrorMessage(
+        completeRes,
+        `Analiz başlatılamadı (HTTP ${completeRes.status}).`,
+      ),
+    )
+  }
+
+  onUploadProgress({ percent: 100, loadedBytes: totalBytes, totalBytes })
+  return (await completeRes.json()) as JobStatusResponse
 }
 
 export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> {

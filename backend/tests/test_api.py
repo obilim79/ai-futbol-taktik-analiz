@@ -151,3 +151,63 @@ def test_iphone_mov_quicktime_upload_and_analysis(tmp_path: Path) -> None:
     assert final_status is not None
     assert final_status["status"] == "completed", final_status
     assert final_status["result"]["audio_preserved"] is True
+
+
+def test_chunked_upload_and_analysis(tmp_path: Path) -> None:
+    sample_mp4 = _create_video_with_real_person_and_audio(
+        tmp_path / "chunked_match.mp4", duration_sec=1.2, fps=10
+    )
+    raw_bytes = sample_mp4.read_bytes()
+    assert len(raw_bytes) > 5_000
+
+    client = TestClient(app)
+    init_res = client.post(
+        "/api/uploads/init",
+        json={
+            "filename": "IMG_4608.MOV",
+            "content_type": "video/quicktime",
+            "total_size": len(raw_bytes),
+        },
+    )
+    assert init_res.status_code == 200, init_res.text
+    upload_id = init_res.json()["upload_id"]
+
+    # 3 parcaya bolerek gonder ve 1. parcada idempotent retry testi yap
+    part = len(raw_bytes) // 3
+    chunks = [raw_bytes[:part], raw_bytes[part : part * 2], raw_bytes[part * 2 :]]
+    for idx, ch in enumerate(chunks):
+        c_res = client.post(
+            f"/api/uploads/{upload_id}/chunk?index={idx}",
+            content=ch,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert c_res.status_code == 200, c_res.text
+        if idx == 0:
+            # Ayni 0. parca yeniden gonderilse bile dosya bozulmamali
+            dup_res = client.post(
+                f"/api/uploads/{upload_id}/chunk?index=0",
+                content=ch,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert dup_res.status_code == 200
+
+    comp_res = client.post(
+        f"/api/uploads/{upload_id}/complete",
+        json={"max_duration_sec": 10, "preserve_audio": True},
+    )
+    assert comp_res.status_code == 202, comp_res.text
+    job_id = comp_res.json()["job_id"]
+
+    deadline = time.time() + 120
+    final_status = None
+    while time.time() < deadline:
+        final_status = client.get(f"/api/jobs/{job_id}").json()
+        if final_status["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.4)
+
+    assert final_status is not None
+    assert final_status["status"] == "completed", final_status
+    assert final_status["result"]["unique_players_tracked"] >= 1
+    assert final_status["result"]["audio_preserved"] is True
+

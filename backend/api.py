@@ -14,10 +14,11 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from backend.analyzer import AnalysisConfig, AnalysisProgress, FootballTacticalAnalyzer
 from backend.analyzer.detector import resolve_device
@@ -103,6 +104,7 @@ class JobRecord:
 
 jobs_lock = threading.Lock()
 jobs_store: dict[str, JobRecord] = {}
+upload_sessions: dict[str, dict[str, Any]] = {}
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="taktik-worker")
 
 
@@ -326,6 +328,159 @@ async def create_analysis_job(
     return job.to_response()
 
 
+@app.post("/api/uploads/init")
+def init_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Buyuk iPhone videolari icin parcali yukleme oturumu baslatir."""
+    _cleanup_old_jobs()
+
+    raw_filename = str(payload.get("filename") or "iphone_video.mov")
+    content_type = str(payload.get("content_type") or "")
+    total_size = int(payload.get("total_size") or 0)
+
+    ext = _resolve_upload_extension(raw_filename, content_type)
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    if total_size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Video boyutu cok buyuk (maksimum {MAX_UPLOAD_MB} MB).",
+        )
+
+    upload_id = uuid.uuid4().hex[:12]
+    job_dir = STORAGE_DIR / upload_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_stem = _sanitize_filename(raw_filename)
+    input_path = job_dir / f"input_{safe_stem}{ext}"
+    output_path = job_dir / f"taktik_{safe_stem}.mp4"
+    input_path.write_bytes(b"")
+
+    with jobs_lock:
+        upload_sessions[upload_id] = {
+            "filename": raw_filename,
+            "input_path": input_path,
+            "output_path": output_path,
+            "received_bytes": 0,
+            "next_index": 0,
+            "created_ts": time.time(),
+        }
+
+    return {
+        "upload_id": upload_id,
+        "chunk_size": 768_000,
+    }
+
+
+@app.post("/api/uploads/{upload_id}/chunk")
+async def append_upload_chunk(
+    upload_id: str,
+    request: Request,
+    index: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    """Tek bir kucuk video parcasini (<= 2 MB) diskteki dosyaya ekler."""
+    with jobs_lock:
+        session = upload_sessions.get(upload_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Yukleme oturumu bulunamadi.")
+
+    chunk = await request.body()
+    if not chunk:
+        raise HTTPException(status_code=400, detail="Bos veri parcasi alindi.")
+
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    with jobs_lock:
+        session = upload_sessions.get(upload_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Yukleme oturumu bulunamadi.")
+
+        # Ayni parca yeniden denendiyse (retry) cift yazma
+        if index < session["next_index"]:
+            return {
+                "upload_id": upload_id,
+                "index": index,
+                "received_bytes": session["received_bytes"],
+            }
+        if index != session["next_index"]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Beklenen parca sirasi {session['next_index']}, gelen {index}.",
+            )
+
+        new_total = session["received_bytes"] + len(chunk)
+        if new_total > max_bytes:
+            shutil.rmtree(session["input_path"].parent, ignore_errors=True)
+            upload_sessions.pop(upload_id, None)
+            raise HTTPException(
+                status_code=413,
+                detail=f"Video boyutu cok buyuk (maksimum {MAX_UPLOAD_MB} MB).",
+            )
+
+        with session["input_path"].open("ab") as f:
+            f.write(chunk)
+
+        session["received_bytes"] = new_total
+        session["next_index"] = index + 1
+
+    return {
+        "upload_id": upload_id,
+        "index": index,
+        "received_bytes": new_total,
+    }
+
+
+class CompleteUploadPayload(BaseModel):
+    draw_circles: bool = True
+    draw_ids: bool = True
+    draw_arrows: bool = True
+    draw_trails: bool = True
+    draw_hud: bool = True
+    preserve_audio: bool = True
+    conf_threshold: float = 0.25
+    max_duration_sec: float = 30.0
+
+
+@app.post("/api/uploads/{upload_id}/complete", status_code=202)
+def complete_chunked_upload(
+    upload_id: str, payload: CompleteUploadPayload
+) -> dict[str, Any]:
+    """Parcali yuklemeyi tamamlar ve gercek YOLO+ByteTrack analizini baslatir."""
+    with jobs_lock:
+        session = upload_sessions.pop(upload_id, None)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Yukleme oturumu bulunamadi.")
+
+    if session["received_bytes"] <= 0 or not session["input_path"].exists():
+        shutil.rmtree(session["input_path"].parent, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="Yuklenen video dosyasi bos.")
+
+    conf_clamped = max(0.10, min(0.85, float(payload.conf_threshold)))
+    dur_clamped = max(0.0, min(120.0, float(payload.max_duration_sec)))
+
+    config = AnalysisConfig(
+        model_name=os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        conf_threshold=conf_clamped,
+        max_duration_sec=dur_clamped,
+        draw_circles=payload.draw_circles,
+        draw_ids=payload.draw_ids,
+        draw_arrows=payload.draw_arrows,
+        draw_trails=payload.draw_trails,
+        draw_hud=payload.draw_hud,
+        preserve_audio=payload.preserve_audio,
+    )
+
+    job = JobRecord(
+        job_id=upload_id,
+        filename=session["filename"],
+        input_path=session["input_path"],
+        output_path=session["output_path"],
+        config=config,
+    )
+    with jobs_lock:
+        jobs_store[upload_id] = job
+
+    executor.submit(_run_analysis_job, upload_id)
+    return job.to_response()
+
+
 @app.get("/api/jobs/{job_id}")
 def get_job_status(job_id: str) -> dict[str, Any]:
     with jobs_lock:
@@ -385,4 +540,7 @@ if FRONTEND_DIST_DIR.exists():
         candidate = FRONTEND_DIST_DIR / full_path
         if full_path and candidate.exists() and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST_DIR / "index.html")
+        return FileResponse(
+            FRONTEND_DIST_DIR / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
