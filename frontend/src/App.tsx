@@ -274,7 +274,7 @@ export default function App() {
             />
             <span className="server-status-text" id="server-status-text">
               {serverStatus === 'online'
-                ? `Analiz Sunucusu Hazır${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                ? `Analiz Sunucusu Hazır • v2${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
                 : serverStatus === 'checking'
                   ? 'Sunucu kontrol ediliyor...'
                   : 'Sunucu bağlantısı gerekli'}

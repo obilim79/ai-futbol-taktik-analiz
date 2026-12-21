@@ -170,9 +170,10 @@ export async function uploadVideoForAnalysis(
         total_size: totalBytes,
       }),
     })
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? ` (${err.message})` : ''
     throw new Error(
-      'Analiz sunucusuna bağlanılamadı. Sunucu adresini yukarıdaki bağlantı ayarından kontrol edin.',
+      `Yükleme başlatılamadı${detail}. Önizleme sayfasını kapatıp yeniden açın veya harici sunucu adresini kontrol edin.`,
     )
   }
 
