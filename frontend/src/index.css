@@ -708,3 +708,21 @@ body {
   cursor: pointer;
 }
 
+.video-player-compact {
+  max-height: 220px;
+}
+
+.options-collapse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.options-body {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+

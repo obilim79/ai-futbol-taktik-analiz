@@ -85,20 +85,37 @@ class FootballTacticalAnalyzer:
             if not cap.isOpened():
                 raise ValueError(f"Video akisi acilamadi: {in_path}")
 
+            # CPU uzerinde yuksek FPS (orn. 60fps iPhone kaydi) icin ses senkronunu koruyarak kare atla
+            frame_stride = 1
+            if self.detector.device == "cpu" and meta.fps > 22.0:
+                frame_stride = max(1, int(round(meta.fps / 15.0)))
+            out_fps = meta.fps / frame_stride
+            expected_out_frames = (
+                max(1, (max_frames + frame_stride - 1) // frame_stride)
+                if max_frames > 0
+                else 0
+            )
+
             raw_mp4 = Path(tmp_dir) / "raw_annotated.mp4"
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(raw_mp4), fourcc, meta.fps, (out_w, out_h))
+            writer = cv2.VideoWriter(str(raw_mp4), fourcc, out_fps, (out_w, out_h))
             if not writer.isOpened():
                 cap.release()
                 raise RuntimeError("OpenCV VideoWriter baslatilamadi.")
 
+            raw_frame_idx = 0
             try:
                 while True:
-                    if max_frames > 0 and frames_processed >= max_frames:
+                    if max_frames > 0 and raw_frame_idx >= max_frames:
                         break
                     ret, frame = cap.read()
                     if not ret:
                         break
+
+                    should_process = raw_frame_idx % frame_stride == 0
+                    raw_frame_idx += 1
+                    if not should_process:
+                        continue
 
                     if frame.shape[1] != out_w or frame.shape[0] != out_h:
                         frame = cv2.resize(
@@ -115,7 +132,7 @@ class FootballTacticalAnalyzer:
                         players=active_players,
                         balls=detections.balls,
                         frame_idx=frames_processed,
-                        fps=meta.fps,
+                        fps=out_fps,
                         unique_total=state_manager.unique_player_count,
                     )
                     writer.write(annotated)
@@ -128,8 +145,8 @@ class FootballTacticalAnalyzer:
 
                     # Ilerleme bilgisini duzenli raporla (%5 - %88 arasi kare isleme)
                     if frames_processed == 1 or frames_processed % 3 == 0:
-                        if max_frames > 0:
-                            ratio = min(1.0, frames_processed / max_frames)
+                        if expected_out_frames > 0:
+                            ratio = min(1.0, frames_processed / expected_out_frames)
                             pct = 5.0 + ratio * 83.0
                         else:
                             pct = 50.0
@@ -139,11 +156,11 @@ class FootballTacticalAnalyzer:
                                 stage="analyzing",
                                 message=(
                                     f"Oyuncular tespit ve takip ediliyor "
-                                    f"({frames_processed}/{max_frames or '?'} kare)..."
+                                    f"({frames_processed}/{expected_out_frames or '?'} kare)..."
                                 ),
                                 progress_percent=round(pct, 1),
                                 current_frame=frames_processed,
-                                total_frames=max_frames,
+                                total_frames=expected_out_frames,
                                 active_players=active_n,
                                 unique_players=state_manager.unique_player_count,
                             ),
@@ -168,7 +185,7 @@ class FootballTacticalAnalyzer:
                 ),
             )
 
-            actual_duration = frames_processed / meta.fps if meta.fps > 0 else 0.0
+            actual_duration = frames_processed / out_fps if out_fps > 0 else 0.0
             audio_preserved = finalize_mp4_with_ffmpeg(
                 raw_video_path=raw_mp4,
                 source_video_path=in_path,
@@ -200,7 +217,7 @@ class FootballTacticalAnalyzer:
             output_path=str(out_path),
             width=out_w,
             height=out_h,
-            fps=round(meta.fps, 2),
+            fps=round(out_fps, 2),
             total_frames_processed=frames_processed,
             duration_sec=round(actual_duration, 2),
             processing_time_sec=round(elapsed, 2),
@@ -210,7 +227,7 @@ class FootballTacticalAnalyzer:
             audio_preserved=audio_preserved,
             device_used=self.detector.device,
             model_used=self.config.model_name,
-            top_players=state_manager.build_summaries(meta.fps),
+            top_players=state_manager.build_summaries(out_fps),
         )
 
     @staticmethod

@@ -131,10 +131,11 @@ def read_video_metadata(video_path: str | Path) -> VideoMetadata:
 def compute_output_dimensions(
     width: int, height: int, max_width: int
 ) -> tuple[int, int]:
-    """H.264 uyumlu (cift sayi) cikti genislik ve yuksekligini hesaplar."""
-    if max_width > 0 and width > max_width:
-        scale = max_width / float(width)
-        out_w = max_width
+    """H.264 uyumlu (cift sayi) cikti boyutlarini dikey/yatay iPhone videolari icin hesaplar."""
+    longest_side = max(width, height)
+    if max_width > 0 and longest_side > max_width:
+        scale = max_width / float(longest_side)
+        out_w = int(round(width * scale))
         out_h = int(round(height * scale))
     else:
         out_w, out_h = width, height

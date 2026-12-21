@@ -53,6 +53,7 @@ export default function App() {
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [options, setOptions] = useState<AnalysisOptions>(DEFAULT_OPTIONS)
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false)
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl())
   const [apiInput, setApiInput] = useState<string>(() => getApiBaseUrl())
@@ -257,8 +258,8 @@ export default function App() {
         <div>
           <h1 className="app-title">Futbol Taktik Analiz</h1>
           <p className="app-subtitle">
-            Maç videonuzu yükleyin; oyuncular otomatik tespit edilsin, takip
-            numaraları, renkli daireler ve hareket yönü okları eklensin.
+            Videoyu seçip <strong>Analizi Başlat</strong>’a dokunun; oyuncular
+            otomatik işaretlensin.
           </p>
         </div>
       </header>
@@ -340,278 +341,121 @@ export default function App() {
         </div>
       )}
 
-      {/* 1. Video Yükleme ve Önizleme */}
-      <section className="panel" aria-labelledby="upload-section-title">
-        <div className="panel-header">
-          <h2 className="panel-title" id="upload-section-title">
-            1. Maç Videosu Seç
-          </h2>
-          <span className="panel-hint">MP4 / MOV • 10-30 sn önerilir</span>
-        </div>
-
-        {!selectedFile ? (
-          <label
-            htmlFor="video-file-input"
-            className={`upload-zone${isDragging ? ' is-dragging' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault()
-              setIsDragging(true)
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-          >
-            <input
-              ref={fileInputRef}
-              id="video-file-input"
-              type="file"
-              accept="video/mp4,video/quicktime,video/*,.mp4,.mov,.m4v"
-              className="sr-input"
-              onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
-            />
-            <div className="upload-icon-wrap" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M12 16V4M12 4L7.5 8.5M12 4L16.5 8.5"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M4 16.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16.5"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </div>
-            <span className="upload-primary-text">
-              Galeriden veya Dosyalardan Video Seç
-            </span>
-            <span className="upload-secondary-text">
-              iPhone Fotoğraflar, Dosyalar uygulaması veya sürükle-bırak ile
-              MP4 / MOV futbol klibi yükleyebilirsiniz.
-            </span>
-          </label>
-        ) : (
-          <div>
-            {previewUrl && (
-              <div className="video-stage">
-                <video
-                  className="video-player"
-                  src={previewUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  onLoadedMetadata={(e) => {
-                    const dur = e.currentTarget.duration
-                    if (Number.isFinite(dur)) setVideoDuration(dur)
-                  }}
-                />
-              </div>
-            )}
-
-            <div className="file-meta-bar">
-              <div className="file-meta-info">
-                <div className="file-name">{selectedFile.name}</div>
-                <div className="file-specs">
-                  {formatFileSize(selectedFile.size)} • Süre:{' '}
-                  {formatDuration(videoDuration)}
-                </div>
-              </div>
-              <button
-                type="button"
-                id="change-video-btn"
-                className="btn-secondary"
-                disabled={isBusy}
-                onClick={handleReset}
-              >
-                Değiştir
-              </button>
-            </div>
-
-            {videoDuration !== null && videoDuration > 35 && (
-              <div className="notice-bar">
-                Video {formatDuration(videoDuration)} uzunluğunda. Hızlı sonuç
-                için aşağıdan ilk 30 saniyeyi analiz edebilir veya süreyi
-                artırabilirsiniz.
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* 2. Taktik İşaretleme Seçenekleri */}
+      {/* 1. Video Yükleme, Hızlı Başlatma ve Önizleme */}
       {phase !== 'completed' && (
-        <section className="panel" aria-labelledby="options-section-title">
+        <section className="panel" aria-labelledby="upload-section-title">
           <div className="panel-header">
-            <h2 className="panel-title" id="options-section-title">
-              2. Taktik İşaretleme Ayarları
+            <h2 className="panel-title" id="upload-section-title">
+              1. Maç Videosu Seç
             </h2>
+            <span className="panel-hint">MP4 / MOV • 10-30 sn önerilir</span>
           </div>
 
-          <div className="options-grid">
-            <label className="toggle-row">
-              <span className="toggle-label">Renkli Oyuncu Daireleri</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.drawCircles}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, drawCircles: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-
-            <label className="toggle-row">
-              <span className="toggle-label">Takip Numaraları (#ID)</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.drawIds}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, drawIds: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-
-            <label className="toggle-row">
-              <span className="toggle-label">Hareket Yönü Okları</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.drawArrows}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, drawArrows: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-
-            <label className="toggle-row">
-              <span className="toggle-label">Hareket İzleri</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.drawTrails}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, drawTrails: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-
-            <label className="toggle-row">
-              <span className="toggle-label">Orijinal Sesi Koru</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.preserveAudio}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, preserveAudio: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-
-            <label className="toggle-row">
-              <span className="toggle-label">Üst Bilgi Şeridi</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={options.drawHud}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    setOptions({ ...options, drawHud: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </span>
-            </label>
-          </div>
-
-          <div className="controls-stack">
-            <div className="control-block">
-              <div className="control-header">
-                <span>Algılama Güven Eşiği</span>
-                <span className="control-value">
-                  %{Math.round(options.confThreshold * 100)}
-                </span>
-              </div>
-              <input
-                id="conf-slider"
-                type="range"
-                min="0.15"
-                max="0.60"
-                step="0.05"
-                value={options.confThreshold}
-                disabled={isBusy}
-                className="range-slider"
-                onChange={(e) =>
-                  setOptions({
-                    ...options,
-                    confThreshold: parseFloat(e.target.value),
-                  })
-                }
-              />
-            </div>
-
-            <div className="control-block">
-              <div className="control-header">
-                <span>Maksimum İşleme Süresi</span>
-                <span className="control-value">
-                  {options.maxDurationSec === 0
-                    ? 'Tüm video'
-                    : `İlk ${options.maxDurationSec} sn`}
-                </span>
-              </div>
-              <div className="segmented" role="group" aria-label="Maksimum süre">
-                {DURATION_CHOICES.map((choice) => (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    disabled={isBusy}
-                    className={`segment-btn${
-                      options.maxDurationSec === choice.value ? ' is-active' : ''
-                    }`}
-                    onClick={() =>
-                      setOptions({ ...options, maxDurationSec: choice.value })
-                    }
-                  >
-                    {choice.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="action-row">
-            <button
-              type="button"
-              id="start-analysis-btn"
-              className="btn-primary"
-              disabled={!selectedFile || isBusy}
-              onClick={handleStartAnalysis}
+          {!selectedFile ? (
+            <label
+              htmlFor="video-file-input"
+              className={`upload-zone${isDragging ? ' is-dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setIsDragging(true)
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
             >
-              {isBusy ? 'Analiz Devam Ediyor...' : 'Analizi Başlat'}
-            </button>
-          </div>
+              <input
+                ref={fileInputRef}
+                id="video-file-input"
+                type="file"
+                accept="video/mp4,video/quicktime,video/*,.mp4,.mov,.m4v"
+                className="sr-input"
+                onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+              />
+              <div className="upload-icon-wrap" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M12 16V4M12 4L7.5 8.5M12 4L16.5 8.5"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M4 16.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16.5"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+              <span className="upload-primary-text">
+                Galeriden veya Dosyalardan Video Seç
+              </span>
+              <span className="upload-secondary-text">
+                iPhone Fotoğraflar veya Dosyalar’dan MP4 / MOV maç klibi seçin.
+              </span>
+            </label>
+          ) : (
+            <div>
+              {previewUrl && (
+                <div className="video-stage video-stage-compact">
+                  <video
+                    className="video-player video-player-compact"
+                    src={previewUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const dur = e.currentTarget.duration
+                      if (Number.isFinite(dur)) setVideoDuration(dur)
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="file-meta-bar">
+                <div className="file-meta-info">
+                  <div className="file-name">{selectedFile.name}</div>
+                  <div className="file-specs">
+                    {formatFileSize(selectedFile.size)} • Süre:{' '}
+                    {formatDuration(videoDuration)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="change-video-btn"
+                  className="btn-secondary"
+                  disabled={isBusy}
+                  onClick={handleReset}
+                >
+                  Değiştir
+                </button>
+              </div>
+
+              {videoDuration !== null && videoDuration > 35 && (
+                <div className="notice-bar">
+                  Video {formatDuration(videoDuration)} uzunluğunda. Hızlı sonuç
+                  için varsayılan olarak ilk {options.maxDurationSec || 30} saniye
+                  analiz edilir.
+                </div>
+              )}
+
+              <div className="action-row">
+                <button
+                  type="button"
+                  id="start-analysis-btn"
+                  className="btn-primary"
+                  disabled={!selectedFile || isBusy}
+                  onClick={handleStartAnalysis}
+                >
+                  {isBusy ? 'Analiz Devam Ediyor...' : 'Analizi Başlat'}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
-      {/* 3. İşlem İlerleme Göstergesi */}
+      {/* 2. İşlem İlerleme Göstergesi */}
       {isBusy && (
         <section
           className="panel"
@@ -652,6 +496,188 @@ export default function App() {
               <div className="metric-cell">
                 <div className="metric-label">Toplam Takip</div>
                 <div className="metric-value">{job.unique_players}</div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 3. Taktik İşaretleme Seçenekleri (İsteğe Bağlı Açılır) */}
+      {phase !== 'completed' && !isBusy && (
+        <section className="panel" aria-labelledby="options-section-title">
+          <div className="options-collapse-head">
+            <div>
+              <h2 className="panel-title" id="options-section-title">
+                Taktik İşaretleme Ayarları
+              </h2>
+              <span className="panel-hint">
+                Daire, #ID, yön oku, iz ve ses açık • İlk{' '}
+                {options.maxDurationSec === 0
+                  ? 'tümü'
+                  : `${options.maxDurationSec} sn`}
+              </span>
+            </div>
+            <button
+              type="button"
+              id="toggle-options-btn"
+              className="server-toggle-btn"
+              onClick={() => setShowAdvancedOptions((prev) => !prev)}
+            >
+              {showAdvancedOptions ? 'Gizle' : 'Özelleştir'}
+            </button>
+          </div>
+
+          {showAdvancedOptions && (
+            <div className="options-body">
+              <div className="options-grid">
+                <label className="toggle-row">
+                  <span className="toggle-label">Renkli Oyuncu Daireleri</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.drawCircles}
+                      onChange={(e) =>
+                        setOptions({ ...options, drawCircles: e.target.checked })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+
+                <label className="toggle-row">
+                  <span className="toggle-label">Takip Numaraları (#ID)</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.drawIds}
+                      onChange={(e) =>
+                        setOptions({ ...options, drawIds: e.target.checked })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+
+                <label className="toggle-row">
+                  <span className="toggle-label">Hareket Yönü Okları</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.drawArrows}
+                      onChange={(e) =>
+                        setOptions({ ...options, drawArrows: e.target.checked })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+
+                <label className="toggle-row">
+                  <span className="toggle-label">Hareket İzleri</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.drawTrails}
+                      onChange={(e) =>
+                        setOptions({ ...options, drawTrails: e.target.checked })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+
+                <label className="toggle-row">
+                  <span className="toggle-label">Orijinal Sesi Koru</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.preserveAudio}
+                      onChange={(e) =>
+                        setOptions({
+                          ...options,
+                          preserveAudio: e.target.checked,
+                        })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+
+                <label className="toggle-row">
+                  <span className="toggle-label">Üst Bilgi Şeridi</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={options.drawHud}
+                      onChange={(e) =>
+                        setOptions({ ...options, drawHud: e.target.checked })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+              </div>
+
+              <div className="controls-stack">
+                <div className="control-block">
+                  <div className="control-header">
+                    <span>Algılama Güven Eşiği</span>
+                    <span className="control-value">
+                      %{Math.round(options.confThreshold * 100)}
+                    </span>
+                  </div>
+                  <input
+                    id="conf-slider"
+                    type="range"
+                    min="0.15"
+                    max="0.60"
+                    step="0.05"
+                    value={options.confThreshold}
+                    className="range-slider"
+                    onChange={(e) =>
+                      setOptions({
+                        ...options,
+                        confThreshold: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="control-block">
+                  <div className="control-header">
+                    <span>Maksimum İşleme Süresi</span>
+                    <span className="control-value">
+                      {options.maxDurationSec === 0
+                        ? 'Tüm video'
+                        : `İlk ${options.maxDurationSec} sn`}
+                    </span>
+                  </div>
+                  <div
+                    className="segmented"
+                    role="group"
+                    aria-label="Maksimum süre"
+                  >
+                    {DURATION_CHOICES.map((choice) => (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        className={`segment-btn${
+                          options.maxDurationSec === choice.value
+                            ? ' is-active'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          setOptions({
+                            ...options,
+                            maxDurationSec: choice.value,
+                          })
+                        }
+                      >
+                        {choice.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           )}
