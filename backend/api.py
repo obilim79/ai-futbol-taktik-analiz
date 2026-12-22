@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from backend.analyzer import AnalysisConfig, AnalysisProgress, FootballTacticalAnalyzer
 from backend.analyzer.detector import resolve_device
+from backend.analyzer.video_io import get_ffmpeg_bin
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STORAGE_DIR = Path(
@@ -243,8 +244,8 @@ def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "device": resolve_device("auto"),
-        "ffmpeg": bool(shutil.which("ffmpeg")),
-        "model": os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        "ffmpeg": bool(get_ffmpeg_bin()),
+        "model": os.getenv("YOLO_MODEL", "yolov8n.onnx" if os.getenv("USE_ONNX") == "1" else "yolov8n.pt"),
         "max_upload_mb": MAX_UPLOAD_MB,
     }
 

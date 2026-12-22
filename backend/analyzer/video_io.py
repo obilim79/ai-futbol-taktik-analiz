@@ -22,25 +22,55 @@ class VideoMetadata:
     has_audio: bool
 
 
-def probe_has_audio(video_path: str | Path) -> bool:
-    """ffprobe ile kaynak videoda ses kanali olup olmadigini kontrol eder."""
-    if not shutil.which("ffprobe"):
-        return False
-    cmd = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-select_streams",
-        "a",
-        "-show_entries",
-        "stream=index",
-        "-of",
-        "csv=p=0",
-        str(video_path),
-    ]
+def get_ffmpeg_bin() -> str | None:
+    """Sistemdeki veya imageio-ffmpeg icindeki FFmpeg calistirilabilir dosyasini bulur."""
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        return sys_ffmpeg
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        return res.returncode == 0 and bool(res.stdout.strip())
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            return exe
+    except Exception:
+        pass
+    return None
+
+
+def probe_has_audio(video_path: str | Path) -> bool:
+    """ffprobe veya ffmpeg -i ile kaynak videoda ses kanali olup olmadigini kontrol eder."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        cmd = [
+            ffprobe_bin,
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            return res.returncode == 0 and bool(res.stdout.strip())
+        except Exception:
+            pass
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return False
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, "-i", str(video_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return "Audio:" in (res.stderr or "")
     except Exception:
         return False
 
@@ -61,12 +91,12 @@ def ensure_opencv_readable_video(
     work_dir: str | Path,
     max_duration_sec: float = 0.0,
 ) -> Path:
-    """iPhone HEVC/MOV gibi OpenCV'nin acamadigi videolari FFmpeg ile H.264 MP4'e normalleştirir."""
+    """iPhone HEVC/MOV gibi OpenCV'nin acamadigi videolari FFmpeg ile H.264 MP4'e normallestirir."""
     src = Path(video_path)
     if _can_opencv_read_frame(src):
         return src
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = get_ffmpeg_bin()
     if not ffmpeg_bin:
         raise ValueError(
             "Video formati OpenCV tarafindan acilamadi ve donusturme icin FFmpeg bulunamadi."
@@ -101,7 +131,7 @@ def ensure_opencv_readable_video(
 
 
 def read_video_metadata(video_path: str | Path) -> VideoMetadata:
-    """OpenCV ve ffprobe kullanarak video meta verilerini okur."""
+    """OpenCV ve FFmpeg kullanarak video meta verilerini okur."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"Video dosyasi acilamadi: {video_path}")
@@ -140,7 +170,6 @@ def compute_output_dimensions(
     else:
         out_w, out_h = width, height
 
-    # libx264 yuv420p cift boyut gerektirir
     out_w = max(2, out_w - (out_w % 2))
     out_h = max(2, out_h - (out_h % 2))
     return out_w, out_h
@@ -153,17 +182,13 @@ def finalize_mp4_with_ffmpeg(
     preserve_audio: bool = True,
     max_duration_sec: float = 0.0,
 ) -> bool:
-    """OpenCV ciktisini iPhone/Safari uyumlu H.264 MP4'e donusturur ve sesi korur.
-
-    Returns:
-        Ses kanali ciktiya basariyla eklendiyse True, aksi halde False.
-    """
+    """OpenCV ciktisini iPhone/Safari uyumlu H.264 MP4'e donusturur ve sesi korur."""
     raw_path = Path(raw_video_path)
     src_path = Path(source_video_path)
     out_path = Path(final_output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = get_ffmpeg_bin()
     if not ffmpeg_bin:
         shutil.copy2(raw_path, out_path)
         return False
@@ -178,7 +203,6 @@ def finalize_mp4_with_ffmpeg(
     if source_has_audio:
         cmd.extend(["-map", "1:a:0"])
 
-    # iOS Safari / QuickTime tam uyumlu H.264 profili + hizli baslatma
     cmd.extend(
         [
             "-c:v",
@@ -208,7 +232,6 @@ def finalize_mp4_with_ffmpeg(
 
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if res.returncode != 0:
-        # Ses birlestirme basarisiz olursa sessiz H.264 ile tekrar dene
         if source_has_audio:
             fallback_cmd = [
                 ffmpeg_bin,
