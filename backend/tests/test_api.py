@@ -210,4 +210,12 @@ def test_chunked_upload_and_analysis(tmp_path: Path) -> None:
     assert final_status["status"] == "completed", final_status
     assert final_status["result"]["unique_players_tracked"] >= 1
     assert final_status["result"]["audio_preserved"] is True
+    assert final_status.get("tracking_url")
+
+    tr_res = client.get(final_status["tracking_url"])
+    assert tr_res.status_code == 200
+    tr_data = tr_res.json()
+    assert tr_data["pitch"]["length_m"] == 105.0
+    assert len(tr_data["frames"]) >= 10
+
 

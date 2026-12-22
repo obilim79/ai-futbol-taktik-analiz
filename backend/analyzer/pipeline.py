@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import tempfile
 import time
 from typing import Callable
@@ -12,9 +13,10 @@ import cv2
 from .config import AnalysisConfig, AnalysisProgress, AnalysisResult
 from .detector import PlayerDetectorTracker
 from .pitch_3d_renderer import Pitch3DRenderer
+from .pitch_detector import GreenPitchDetector
 from .renderer import TacticalRenderer
 from .team_classifier import TeamClassifier
-from .tracker_state import TrackerStateManager
+from .tracker_state import TrackerStateManager, bgr_to_hex
 from .video_io import (
     compute_output_dimensions,
     ensure_opencv_readable_video,
@@ -43,8 +45,9 @@ class FootballTacticalAnalyzer:
         output_path: str | Path,
         on_progress: ProgressCallback | None = None,
         should_cancel: CancelCheck | None = None,
+        tracking_output_path: str | Path | None = None,
     ) -> AnalysisResult:
-        """Girilen futbol videosunu analiz eder ve taktik isaretli MP4 uretir."""
+        """Girilen futbol videosunu analiz eder, taktik MP4 ve 3D tracking.json uretir."""
         start_time = time.perf_counter()
         in_path = Path(input_path)
         out_path = Path(output_path)
@@ -72,11 +75,13 @@ class FootballTacticalAnalyzer:
         is_3d_mode = self.config.render_mode == "pitch_3d"
         renderer = TacticalRenderer(self.config)
         pitch_3d = Pitch3DRenderer(self.config, width=720, height=1280) if is_3d_mode else None
-        team_classifier = TeamClassifier() if is_3d_mode else None
+        team_classifier = TeamClassifier()
+        pitch_detector = GreenPitchDetector()
 
         frames_processed = 0
         max_simultaneous = 0
         total_player_instances = 0
+        tracking_frames: list[dict] = []
 
         with tempfile.TemporaryDirectory(prefix="futbol_analiz_") as tmp_dir:
             readable_path = ensure_opencv_readable_video(
@@ -145,13 +150,67 @@ class FootballTacticalAnalyzer:
                             frame, (proc_w, proc_h), interpolation=cv2.INTER_AREA
                         )
 
+                    pitch_region = pitch_detector.update(frame)
                     detections = self.detector.track_frame(frame)
+
+                    # Gercek yesil saha net tespit edildiyse saha disi (tribun/ekran kaydi UI) tespitlerini ele
+                    if pitch_region.confidence >= 0.22:
+                        on_pitch_players = [
+                            det
+                            for det in detections.players
+                            if pitch_region.contains_foot(
+                                (det[1][0] + det[1][2]) * 0.5, det[1][3]
+                            )
+                        ]
+                        # Eger filtreleme her seyi elediyse ham tespitleri koru (guvenli geri donus)
+                        filtered_players = on_pitch_players if on_pitch_players else detections.players
+                    else:
+                        filtered_players = detections.players
+
+                    team_classifier.observe(frame, filtered_players)
                     active_players = state_manager.update(
-                        frames_processed, detections.players
+                        frames_processed, filtered_players
                     )
 
-                    if is_3d_mode and pitch_3d is not None and team_classifier is not None:
-                        team_classifier.observe(frame, detections.players)
+                    # 3D Stadyum (Three.js + Unity) icin gercek metre koordinatlarini kaydet
+                    frame_players_3d: list[dict] = []
+                    for p in active_players:
+                        if p.smoothed_pos is None:
+                            continue
+                        xm, zm = pitch_region.to_pitch_meters(
+                            p.smoothed_pos[0], p.smoothed_pos[1]
+                        )
+                        vx_m = round((p.velocity[0] / pitch_region.width) * 85.0, 3)
+                        vz_m = round((p.velocity[1] / pitch_region.height) * 58.0, 3)
+                        assign = team_classifier.get_assignment(p.track_id)
+                        frame_players_3d.append(
+                            {
+                                "id": p.track_id,
+                                "team": assign.team_id,
+                                "x": xm,
+                                "z": zm,
+                                "vx": vx_m,
+                                "vz": vz_m,
+                            }
+                        )
+
+                    ball_3d = None
+                    if detections.balls:
+                        bx1, _, bx2, by2 = detections.balls[0][0]
+                        bxm, bzm = pitch_region.to_pitch_meters(
+                            (bx1 + bx2) * 0.5, by2
+                        )
+                        ball_3d = {"x": bxm, "z": bzm}
+
+                    tracking_frames.append(
+                        {
+                            "t": round(frames_processed / max(out_fps, 1e-3), 3),
+                            "players": frame_players_3d,
+                            "ball": ball_3d,
+                        }
+                    )
+
+                    if is_3d_mode and pitch_3d is not None:
                         annotated = pitch_3d.render_frame(
                             src_width=proc_w,
                             src_height=proc_h,
@@ -216,7 +275,7 @@ class FootballTacticalAnalyzer:
                 on_progress,
                 AnalysisProgress(
                     stage="encoding",
-                    message="iPhone uyumlu MP4 olusturuluyor ve ses aktariliyor...",
+                    message="iPhone uyumlu MP4 ve 3D sahne verisi hazirlaniyor...",
                     progress_percent=91.0,
                     current_frame=frames_processed,
                     total_frames=frames_processed,
@@ -234,6 +293,26 @@ class FootballTacticalAnalyzer:
                 max_duration_sec=actual_duration if self.config.max_duration_sec > 0 else 0.0,
             )
 
+        if tracking_output_path is not None:
+            t_path = Path(tracking_output_path)
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            tracking_payload = {
+                "version": 1,
+                "pitch": {"length_m": 105.0, "width_m": 68.0},
+                "fps": round(out_fps, 2),
+                "duration_sec": round(actual_duration, 2),
+                "title": (self.config.tactical_title or "").strip() or "Pozisyon ve Koşu Analizi",
+                "teams": {
+                    "0": {"name": "Takım A", "color": bgr_to_hex(team_classifier.team_a_bgr)},
+                    "1": {"name": "Takım B", "color": bgr_to_hex(team_classifier.team_b_bgr)},
+                },
+                "frames": tracking_frames,
+            }
+            t_path.write_text(
+                json.dumps(tracking_payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+
         elapsed = time.perf_counter() - start_time
         avg_players = (
             total_player_instances / frames_processed if frames_processed > 0 else 0.0
@@ -243,7 +322,7 @@ class FootballTacticalAnalyzer:
             on_progress,
             AnalysisProgress(
                 stage="completed",
-                message="Analiz tamamlandi! Video indirmeye hazir.",
+                message="Analiz tamamlandi! 3D stadyum ve MP4 hazir.",
                 progress_percent=100.0,
                 current_frame=frames_processed,
                 total_frames=frames_processed,

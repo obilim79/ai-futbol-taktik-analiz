@@ -278,3 +278,15 @@ export async function cancelAnalysisJob(jobId: string): Promise<void> {
     // iptal istegi basarisiz olsa bile yerel ekrani sifirla
   }
 }
+
+export async function fetchTrackingData(trackingPath: string): Promise<import('./types').TrackingPayload | null> {
+  try {
+    const response = await fetch(resolveApiUrl(trackingPath), {
+      cache: 'no-store',
+    })
+    if (!response.ok) return null
+    return (await response.json()) as import('./types').TrackingPayload
+  } catch {
+    return null
+  }
+}

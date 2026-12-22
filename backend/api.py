@@ -62,6 +62,7 @@ class JobRecord:
     input_path: Path
     output_path: Path
     config: AnalysisConfig
+    tracking_path: Path | None = None
     status: str = "queued"
     stage: str = "queued"
     message: str = "Video siraya alindi..."
@@ -101,6 +102,11 @@ class JobRecord:
             "download_url": (
                 f"/api/jobs/{self.job_id}/download"
                 if self.status == "completed"
+                else None
+            ),
+            "tracking_url": (
+                f"/api/jobs/{self.job_id}/tracking"
+                if self.status == "completed" and self.tracking_path and self.tracking_path.exists()
                 else None
             ),
         }
@@ -219,6 +225,7 @@ def _run_analysis_job(job_id: str) -> None:
             output_path=job.output_path,
             on_progress=on_progress,
             should_cancel=job.cancel_event.is_set,
+            tracking_output_path=job.tracking_path,
         )
         with jobs_lock:
             current = jobs_store[job_id]
@@ -354,6 +361,7 @@ async def create_analysis_job(
         filename=raw_filename,
         input_path=input_path,
         output_path=output_path,
+        tracking_path=job_dir / f"tracking_{safe_stem}.json",
         config=config,
     )
     _cancel_older_jobs(except_job_id=job_id)
@@ -389,6 +397,7 @@ def init_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
     safe_stem = _sanitize_filename(raw_filename)
     input_path = job_dir / f"input_{safe_stem}{ext}"
     output_path = job_dir / f"taktik_{safe_stem}.mp4"
+    tracking_path = job_dir / f"tracking_{safe_stem}.json"
     input_path.write_bytes(b"")
 
     with jobs_lock:
@@ -396,6 +405,7 @@ def init_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
             "filename": raw_filename,
             "input_path": input_path,
             "output_path": output_path,
+            "tracking_path": tracking_path,
             "received_bytes": 0,
             "next_index": 0,
             "created_ts": time.time(),
@@ -514,6 +524,7 @@ def complete_chunked_upload(
         filename=session["filename"],
         input_path=session["input_path"],
         output_path=session["output_path"],
+        tracking_path=session["tracking_path"],
         config=config,
     )
     _cancel_older_jobs(except_job_id=upload_id)
@@ -522,6 +533,30 @@ def complete_chunked_upload(
 
     executor.submit(_run_analysis_job, upload_id)
     return job.to_response()
+
+
+@app.get("/api/jobs/{job_id}/tracking")
+def get_tracking_json(job_id: str) -> FileResponse:
+    """Three.js 3D stadyum ve Unity icin kare-kare 3D saha takip verisini doner."""
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+    if (
+        job is None
+        or job.status != "completed"
+        or job.tracking_path is None
+        or not job.tracking_path.exists()
+    ):
+        raise HTTPException(status_code=404, detail="3D takip verisi henuz hazir degil.")
+
+    return FileResponse(
+        path=job.tracking_path,
+        media_type="application/json",
+        filename=f"tracking_{_sanitize_filename(job.filename)}.json",
+        headers={
+            "Cache-Control": "no-store",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+    )
 
 
 @app.post("/api/jobs/{job_id}/cancel")

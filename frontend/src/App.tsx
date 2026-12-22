@@ -3,16 +3,19 @@ import {
   cancelAnalysisJob,
   checkBackendHealth,
   fetchJobStatus,
+  fetchTrackingData,
   getApiBaseUrl,
   getEnvApiBaseUrl,
   resolveApiUrl,
   setRuntimeApiBaseUrl,
   uploadVideoForAnalysis,
 } from './api'
+import Stadium3DViewer from './Stadium3DViewer'
 import type {
   AnalysisOptions,
   HealthResponse,
   JobStatusResponse,
+  TrackingPayload,
   UploadProgressInfo,
 } from './types'
 
@@ -72,6 +75,8 @@ export default function App() {
     totalBytes: 0,
   })
   const [job, setJob] = useState<JobStatusResponse | null>(null)
+  const [trackingData, setTrackingData] = useState<TrackingPayload | null>(null)
+  const [resultTab, setResultTab] = useState<'3d' | 'video'>('3d')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -128,6 +133,7 @@ export default function App() {
     setPreviewUrl(objectUrl)
     setVideoDuration(null)
     setJob(null)
+    setTrackingData(null)
     setErrorMsg(null)
     setPhase('idle')
   }
@@ -148,6 +154,7 @@ export default function App() {
     const currentJobId = job?.job_id
     setPhase('idle')
     setJob(null)
+    setTrackingData(null)
     setErrorMsg(null)
     if (currentJobId) {
       await cancelAnalysisJob(currentJobId)
@@ -159,6 +166,7 @@ export default function App() {
     stopPolling()
     setErrorMsg(null)
     setJob(null)
+    setTrackingData(null)
     setUploadProgress({ percent: 0, loadedBytes: 0, totalBytes: selectedFile.size })
     setPhase('uploading')
 
@@ -182,6 +190,17 @@ export default function App() {
         setJob(latest)
 
         if (latest.status === 'completed') {
+          if (latest.tracking_url) {
+            const loadedTracking = await fetchTrackingData(latest.tracking_url)
+            if (loadedTracking && loadedTracking.frames.length > 0) {
+              setTrackingData(loadedTracking)
+              setResultTab('3d')
+            } else {
+              setResultTab('video')
+            }
+          } else {
+            setResultTab('video')
+          }
           setPhase('completed')
           break
         }
@@ -213,6 +232,7 @@ export default function App() {
     setPreviewUrl(null)
     setVideoDuration(null)
     setJob(null)
+    setTrackingData(null)
     setErrorMsg(null)
     setUploadProgress({ percent: 0, loadedBytes: 0, totalBytes: 0 })
     setPhase('idle')
@@ -290,7 +310,7 @@ export default function App() {
             />
             <span className="server-status-text" id="server-status-text">
               {serverStatus === 'online'
-                ? `Analiz Sunucusu Hazır • v4${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                ? `Analiz Sunucusu Hazır • v5${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
                 : serverStatus === 'checking'
                   ? 'Sunucu kontrol ediliyor...'
                   : 'Sunucu bağlantısı gerekli'}
@@ -757,7 +777,7 @@ export default function App() {
         </section>
       )}
 
-      {/* 4. Sonuç Önizleme ve İndirme */}
+      {/* 4. Sonuç Önizleme (Canlı 3D Stadyum + MP4 İndirme) */}
       {phase === 'completed' &&
         job &&
         job.result &&
@@ -777,16 +797,50 @@ export default function App() {
               </span>
             </div>
 
-            <div className="video-stage">
-              <video
-                id="result-video-player"
-                className="video-player"
-                src={resolvedVideoUrl}
-                controls
-                playsInline
-                preload="metadata"
+            {trackingData && (
+              <div className="segmented-two result-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={resultTab === '3d'}
+                  className={`segment-btn${resultTab === '3d' ? ' is-active' : ''}`}
+                  onClick={() => setResultTab('3d')}
+                >
+                  Canlı 3D Stadyum (60 FPS)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={resultTab === 'video'}
+                  className={`segment-btn${resultTab === 'video' ? ' is-active' : ''}`}
+                  onClick={() => setResultTab('video')}
+                >
+                  İşlenmiş MP4 Video
+                </button>
+              </div>
+            )}
+
+            {resultTab === '3d' && trackingData ? (
+              <Stadium3DViewer
+                tracking={trackingData}
+                trackingDownloadUrl={
+                  job.tracking_url
+                    ? resolveApiUrl(job.tracking_url, apiBaseUrl)
+                    : null
+                }
               />
-            </div>
+            ) : (
+              <div className="video-stage">
+                <video
+                  id="result-video-player"
+                  className="video-player"
+                  src={resolvedVideoUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                />
+              </div>
+            )}
 
             <div className="action-row">
               <a

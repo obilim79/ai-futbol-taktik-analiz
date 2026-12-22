@@ -67,4 +67,30 @@ export interface JobStatusResponse {
   error: string | null
   video_url: string | null
   download_url: string | null
+  tracking_url?: string | null
+}
+
+export interface TrackingPlayerFrame {
+  id: number
+  team: number
+  x: number
+  z: number
+  vx: number
+  vz: number
+}
+
+export interface TrackingFrame {
+  t: number
+  players: TrackingPlayerFrame[]
+  ball: { x: number; z: number } | null
+}
+
+export interface TrackingPayload {
+  version: number
+  pitch: { length_m: number; width_m: number }
+  fps: number
+  duration_sec: number
+  title: string
+  teams: Record<string, { name: string; color: string }>
+  frames: TrackingFrame[]
 }
