@@ -50,9 +50,18 @@ class PlayerDetectorTracker:
         """YOLO modelini yukler (ilk calismada acik kaynak agirlik dosyasini indirir)."""
         if self._model is not None:
             return
+        from pathlib import Path
         from ultralytics import YOLO
 
-        self._model = YOLO(self.config.model_name)
+        model_ref = self.config.model_name
+        model_path = Path(model_ref)
+        if model_path.is_absolute() and not model_path.exists():
+            # On-indirme yapilmadiysa yazilabilir /tmp altina indir
+            fallback_dir = Path("/tmp/ultralytics")
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            model_ref = str(fallback_dir / model_path.name)
+
+        self._model = YOLO(model_ref)
 
     def reset_tracker(self) -> None:
         """Yeni bir video icin ByteTrack dahili takip durumunu sifirlar."""
