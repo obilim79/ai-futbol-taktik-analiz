@@ -85,6 +85,29 @@ export interface TrackingFrame {
   ball: { x: number; z: number } | null
 }
 
+export interface CommentaryBeat {
+  start: number
+  end: number
+  tag: string
+  text: string
+  focus_player_id: number | null
+}
+
+export interface KeyPlayerInfo {
+  id: number
+  team: number
+  frames: number
+  max_speed: number
+}
+
+export interface TacticalCommentary {
+  headline: string
+  attacking_team?: number
+  attacking_right?: boolean
+  beats: CommentaryBeat[]
+  key_players: KeyPlayerInfo[]
+}
+
 export interface TrackingPayload {
   version: number
   pitch: { length_m: number; width_m: number }
@@ -92,5 +115,6 @@ export interface TrackingPayload {
   duration_sec: number
   title: string
   teams: Record<string, { name: string; color: string }>
+  commentary?: TacticalCommentary
   frames: TrackingFrame[]
 }

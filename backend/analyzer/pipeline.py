@@ -294,18 +294,26 @@ class FootballTacticalAnalyzer:
             )
 
         if tracking_output_path is not None:
+            from .tactical_narrator import generate_tactical_commentary
+
             t_path = Path(tracking_output_path)
             t_path.parent.mkdir(parents=True, exist_ok=True)
+            commentary = generate_tactical_commentary(
+                frames=tracking_frames,
+                duration_sec=actual_duration,
+                custom_title=(self.config.tactical_title or "").strip(),
+            )
             tracking_payload = {
-                "version": 1,
+                "version": 2,
                 "pitch": {"length_m": 105.0, "width_m": 68.0},
                 "fps": round(out_fps, 2),
                 "duration_sec": round(actual_duration, 2),
-                "title": (self.config.tactical_title or "").strip() or "Pozisyon ve Koşu Analizi",
+                "title": commentary["headline"],
                 "teams": {
                     "0": {"name": "Takım A", "color": bgr_to_hex(team_classifier.team_a_bgr)},
                     "1": {"name": "Takım B", "color": bgr_to_hex(team_classifier.team_b_bgr)},
                 },
+                "commentary": commentary,
                 "frames": tracking_frames,
             }
             t_path.write_text(
