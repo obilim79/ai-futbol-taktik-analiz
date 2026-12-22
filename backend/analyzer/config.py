@@ -31,6 +31,8 @@ class AnalysisConfig:
     preserve_audio: bool = True
 
     # Visual tactical overlays
+    render_mode: str = "real"  # "real" veya "pitch_3d" (9:16 Shorts 3D saha)
+    tactical_title: str = ""
     draw_circles: bool = True
     draw_ids: bool = True
     draw_arrows: bool = True

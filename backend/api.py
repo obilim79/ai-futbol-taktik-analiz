@@ -282,6 +282,8 @@ def health_check() -> dict[str, Any]:
 @app.post("/api/analyze", status_code=202)
 async def create_analysis_job(
     file: UploadFile = File(...),
+    render_mode: str = Form("real"),
+    tactical_title: str = Form(""),
     draw_circles: bool = Form(True),
     draw_ids: bool = Form(True),
     draw_arrows: bool = Form(True),
@@ -298,6 +300,7 @@ async def create_analysis_job(
 
     conf_clamped = max(0.10, min(0.85, float(conf_threshold)))
     dur_clamped = max(0.0, min(120.0, float(max_duration_sec)))
+    safe_mode = "pitch_3d" if render_mode == "pitch_3d" else "real"
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = STORAGE_DIR / job_id
@@ -334,6 +337,8 @@ async def create_analysis_job(
 
     config = AnalysisConfig(
         model_name=os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        render_mode=safe_mode,
+        tactical_title=tactical_title.strip()[:60],
         conf_threshold=conf_clamped,
         max_duration_sec=dur_clamped,
         draw_circles=draw_circles,
@@ -460,6 +465,8 @@ async def append_upload_chunk(
 
 
 class CompleteUploadPayload(BaseModel):
+    render_mode: str = "real"
+    tactical_title: str = ""
     draw_circles: bool = True
     draw_ids: bool = True
     draw_arrows: bool = True
@@ -486,9 +493,12 @@ def complete_chunked_upload(
 
     conf_clamped = max(0.10, min(0.85, float(payload.conf_threshold)))
     dur_clamped = max(0.0, min(120.0, float(payload.max_duration_sec)))
+    safe_mode = "pitch_3d" if payload.render_mode == "pitch_3d" else "real"
 
     config = AnalysisConfig(
         model_name=os.getenv("YOLO_MODEL", "yolov8n.pt"),
+        render_mode=safe_mode,
+        tactical_title=payload.tactical_title.strip()[:60],
         conf_threshold=conf_clamped,
         max_duration_sec=dur_clamped,
         draw_circles=payload.draw_circles,

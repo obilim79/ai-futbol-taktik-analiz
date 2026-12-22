@@ -725,4 +725,28 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
+.mode-block {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.segmented-two {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  background: var(--bg-inset);
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+}
+
+.tactical-title-input {
+  width: 100%;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+}
+
+
 

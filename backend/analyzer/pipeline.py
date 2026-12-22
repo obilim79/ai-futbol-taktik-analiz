@@ -11,7 +11,9 @@ import cv2
 
 from .config import AnalysisConfig, AnalysisProgress, AnalysisResult
 from .detector import PlayerDetectorTracker
+from .pitch_3d_renderer import Pitch3DRenderer
 from .renderer import TacticalRenderer
+from .team_classifier import TeamClassifier
 from .tracker_state import TrackerStateManager
 from .video_io import (
     compute_output_dimensions,
@@ -67,7 +69,10 @@ class FootballTacticalAnalyzer:
         self.detector.reset_tracker()
 
         state_manager = TrackerStateManager(self.config)
+        is_3d_mode = self.config.render_mode == "pitch_3d"
         renderer = TacticalRenderer(self.config)
+        pitch_3d = Pitch3DRenderer(self.config, width=720, height=1280) if is_3d_mode else None
+        team_classifier = TeamClassifier() if is_3d_mode else None
 
         frames_processed = 0
         max_simultaneous = 0
@@ -83,9 +88,10 @@ class FootballTacticalAnalyzer:
                 if self.detector.use_onnx
                 else self.config.max_width
             )
-            out_w, out_h = compute_output_dimensions(
+            proc_w, proc_h = compute_output_dimensions(
                 meta.width, meta.height, effective_max_dim
             )
+            out_w, out_h = (720, 1280) if is_3d_mode else (proc_w, proc_h)
 
             max_frames = meta.frame_count
             if self.config.max_duration_sec > 0:
@@ -134,9 +140,9 @@ class FootballTacticalAnalyzer:
                     if not should_process:
                         continue
 
-                    if frame.shape[1] != out_w or frame.shape[0] != out_h:
+                    if frame.shape[1] != proc_w or frame.shape[0] != proc_h:
                         frame = cv2.resize(
-                            frame, (out_w, out_h), interpolation=cv2.INTER_AREA
+                            frame, (proc_w, proc_h), interpolation=cv2.INTER_AREA
                         )
 
                     detections = self.detector.track_frame(frame)
@@ -144,14 +150,27 @@ class FootballTacticalAnalyzer:
                         frames_processed, detections.players
                     )
 
-                    annotated = renderer.render_frame(
-                        frame=frame,
-                        players=active_players,
-                        balls=detections.balls,
-                        frame_idx=frames_processed,
-                        fps=out_fps,
-                        unique_total=state_manager.unique_player_count,
-                    )
+                    if is_3d_mode and pitch_3d is not None and team_classifier is not None:
+                        team_classifier.observe(frame, detections.players)
+                        annotated = pitch_3d.render_frame(
+                            src_width=proc_w,
+                            src_height=proc_h,
+                            players=active_players,
+                            balls=detections.balls,
+                            team_classifier=team_classifier,
+                            frame_idx=frames_processed,
+                            total_frames=expected_out_frames,
+                            fps=out_fps,
+                        )
+                    else:
+                        annotated = renderer.render_frame(
+                            frame=frame,
+                            players=active_players,
+                            balls=detections.balls,
+                            frame_idx=frames_processed,
+                            fps=out_fps,
+                            unique_total=state_manager.unique_player_count,
+                        )
                     writer.write(annotated)
 
                     frames_processed += 1
@@ -172,8 +191,9 @@ class FootballTacticalAnalyzer:
                             AnalysisProgress(
                                 stage="analyzing",
                                 message=(
-                                    f"Oyuncular tespit ve takip ediliyor "
-                                    f"({frames_processed}/{expected_out_frames or '?'} kare)..."
+                                    f"3D saha ve oyuncular isleniyor ({frames_processed}/{expected_out_frames or '?'} kare)..."
+                                    if is_3d_mode
+                                    else f"Oyuncular tespit ve takip ediliyor ({frames_processed}/{expected_out_frames or '?'} kare)..."
                                 ),
                                 progress_percent=round(pct, 1),
                                 current_frame=frames_processed,

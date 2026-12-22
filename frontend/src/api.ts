@@ -225,6 +225,8 @@ export async function uploadVideoForAnalysis(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        render_mode: options.renderMode,
+        tactical_title: options.tacticalTitle,
         draw_circles: options.drawCircles,
         draw_ids: options.drawIds,
         draw_arrows: options.drawArrows,

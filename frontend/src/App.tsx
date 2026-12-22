@@ -17,6 +17,8 @@ import type {
 } from './types'
 
 const DEFAULT_OPTIONS: AnalysisOptions = {
+  renderMode: 'pitch_3d',
+  tacticalTitle: '',
   drawCircles: true,
   drawIds: true,
   drawArrows: true,
@@ -288,7 +290,7 @@ export default function App() {
             />
             <span className="server-status-text" id="server-status-text">
               {serverStatus === 'online'
-                ? `Analiz Sunucusu Hazır • v3${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                ? `Analiz Sunucusu Hazır • v4${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
                 : serverStatus === 'checking'
                   ? 'Sunucu kontrol ediliyor...'
                   : 'Sunucu bağlantısı gerekli'}
@@ -452,6 +454,52 @@ export default function App() {
                   analiz edilir.
                 </div>
               )}
+
+              <div className="mode-block">
+                <div className="segmented-two" role="group" aria-label="Çıktı modu">
+                  <button
+                    type="button"
+                    id="mode-pitch-3d-btn"
+                    disabled={isBusy}
+                    className={`segment-btn${
+                      options.renderMode === 'pitch_3d' ? ' is-active' : ''
+                    }`}
+                    onClick={() =>
+                      setOptions({ ...options, renderMode: 'pitch_3d' })
+                    }
+                  >
+                    3D Saha (Shorts 9:16)
+                  </button>
+                  <button
+                    type="button"
+                    id="mode-real-btn"
+                    disabled={isBusy}
+                    className={`segment-btn${
+                      options.renderMode === 'real' ? ' is-active' : ''
+                    }`}
+                    onClick={() =>
+                      setOptions({ ...options, renderMode: 'real' })
+                    }
+                  >
+                    Gerçek Video Üstü
+                  </button>
+                </div>
+
+                {options.renderMode === 'pitch_3d' && (
+                  <input
+                    id="tactical-title-input"
+                    type="text"
+                    maxLength={60}
+                    disabled={isBusy}
+                    placeholder="Pozisyon başlığı (isteğe bağlı, ör. Savunma arkasına ara pası)"
+                    value={options.tacticalTitle}
+                    onChange={(e) =>
+                      setOptions({ ...options, tacticalTitle: e.target.value })
+                    }
+                    className="server-input tactical-title-input"
+                  />
+                )}
+              </div>
 
               <div className="action-row">
                 <button

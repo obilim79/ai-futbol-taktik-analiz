@@ -176,3 +176,25 @@ def test_end_to_end_yolo_bytetrack_pipeline_with_audio(tmp_path: Path) -> None:
     )
     assert "h264" in codec_check.stdout
     assert "yuv420p" in codec_check.stdout
+
+
+def test_end_to_end_pitch_3d_shorts_mode(tmp_path: Path) -> None:
+    input_video = _create_video_with_real_person_and_audio(tmp_path / "shorts_in.mp4")
+    output_video = tmp_path / "shorts_3d_out.mp4"
+
+    config = AnalysisConfig(
+        render_mode="pitch_3d",
+        tactical_title="Savunma arkasına ara pası",
+        conf_threshold=0.25,
+        preserve_audio=True,
+    )
+    analyzer = FootballTacticalAnalyzer(config)
+    result = analyzer.analyze_video(input_video, output_video)
+
+    assert output_video.exists()
+    assert output_video.stat().st_size > 20_000
+    assert result.width == 720
+    assert result.height == 1280
+    assert result.unique_players_tracked >= 1
+    assert result.audio_preserved is True
+

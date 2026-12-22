@@ -1,4 +1,6 @@
 export interface AnalysisOptions {
+  renderMode: 'pitch_3d' | 'real'
+  tacticalTitle: string
   drawCircles: boolean
   drawIds: boolean
   drawArrows: boolean
