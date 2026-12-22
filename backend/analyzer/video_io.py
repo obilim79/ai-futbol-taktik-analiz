@@ -1,13 +1,39 @@
-"""Video okuma, iPhone MOV/HEVC normalizasyonu ve H.264 MP4 + ses birlestirme yardimcilari."""
+"""Video okuma, iPhone MOV/HEVC normalizasyonu ve dusuk bellekli H.264 MP4 + ses birlestirme yardimcilari."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 from pathlib import Path
 import shutil
 import subprocess
 
 import cv2
+
+
+# Cloud Run Starter Tier (512 MB RAM / 1 vCPU) uzerinde OOM olmadan hizli ve iPhone uyumlu H.264
+LOW_MEM_X264_ARGS = [
+    "-c:v",
+    "libx264",
+    "-profile:v",
+    "baseline",
+    "-level",
+    "3.1",
+    "-pix_fmt",
+    "yuv420p",
+    "-preset",
+    "ultrafast",
+    "-tune",
+    "zerolatency",
+    "-threads",
+    "1",
+    "-x264-params",
+    "rc-lookahead=0:ref=1:bframes=0:scenecut=0:sync-lookahead=0",
+    "-crf",
+    "25",
+    "-movflags",
+    "+faststart",
+]
 
 
 @dataclass
@@ -91,7 +117,7 @@ def ensure_opencv_readable_video(
     work_dir: str | Path,
     max_duration_sec: float = 0.0,
 ) -> Path:
-    """iPhone HEVC/MOV gibi OpenCV'nin acamadigi videolari FFmpeg ile H.264 MP4'e normallestirir."""
+    """iPhone HEVC/MOV gibi OpenCV'nin acamadigi videolari dusuk bellekli FFmpeg ile H.264 MP4'e normallestirir."""
     src = Path(video_path)
     if _can_opencv_read_frame(src):
         return src
@@ -106,22 +132,20 @@ def ensure_opencv_readable_video(
     cmd = [
         ffmpeg_bin,
         "-y",
+        "-threads",
+        "1",
         "-i",
         str(src),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "20",
+        "-vf",
+        "scale='min(720,iw)':-2",
+        *LOW_MEM_X264_ARGS,
         "-an",
     ]
     if max_duration_sec > 0:
         cmd.extend(["-t", f"{max_duration_sec + 1.0:.3f}"])
     cmd.append(str(normalized))
 
+    gc.collect()
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if res.returncode != 0 or not _can_opencv_read_frame(normalized):
         raise ValueError(
@@ -182,7 +206,7 @@ def finalize_mp4_with_ffmpeg(
     preserve_audio: bool = True,
     max_duration_sec: float = 0.0,
 ) -> bool:
-    """OpenCV ciktisini iPhone/Safari uyumlu H.264 MP4'e donusturur ve sesi korur."""
+    """OpenCV ciktisini dusuk bellekli iPhone/Safari uyumlu H.264 MP4'e donusturur ve sesi korur."""
     raw_path = Path(raw_video_path)
     src_path = Path(source_video_path)
     out_path = Path(final_output_path)
@@ -195,65 +219,41 @@ def finalize_mp4_with_ffmpeg(
 
     source_has_audio = preserve_audio and probe_has_audio(src_path)
 
-    cmd = [ffmpeg_bin, "-y", "-i", str(raw_path)]
+    cmd = [ffmpeg_bin, "-y", "-threads", "1", "-i", str(raw_path)]
     if source_has_audio:
-        cmd.extend(["-i", str(src_path)])
+        cmd.extend(["-threads", "1", "-i", str(src_path)])
 
     cmd.extend(["-map", "0:v:0"])
     if source_has_audio:
         cmd.extend(["-map", "1:a:0"])
 
-    cmd.extend(
-        [
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "main",
-            "-level",
-            "3.1",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "fast",
-            "-crf",
-            "23",
-            "-movflags",
-            "+faststart",
-        ]
-    )
+    cmd.extend(LOW_MEM_X264_ARGS)
 
     if source_has_audio:
-        cmd.extend(["-c:a", "aac", "-b:a", "128k", "-shortest"])
+        cmd.extend(["-c:a", "aac", "-b:a", "96k", "-ac", "2", "-shortest"])
 
     if max_duration_sec > 0:
         cmd.extend(["-t", f"{max_duration_sec:.3f}"])
 
     cmd.append(str(out_path))
 
+    gc.collect()
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if res.returncode != 0:
         if source_has_audio:
             fallback_cmd = [
                 ffmpeg_bin,
                 "-y",
+                "-threads",
+                "1",
                 "-i",
                 str(raw_path),
-                "-c:v",
-                "libx264",
-                "-profile:v",
-                "main",
-                "-level",
-                "3.1",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "fast",
-                "-crf",
-                "23",
-                "-movflags",
-                "+faststart",
-                str(out_path),
+                *LOW_MEM_X264_ARGS,
             ]
+            if max_duration_sec > 0:
+                fallback_cmd.extend(["-t", f"{max_duration_sec:.3f}"])
+            fallback_cmd.append(str(out_path))
+            gc.collect()
             res2 = subprocess.run(
                 fallback_cmd, capture_output=True, text=True, timeout=600
             )

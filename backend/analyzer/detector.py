@@ -167,6 +167,12 @@ class PlayerDetectorTracker:
         ):
             self._model.predictor = None
 
+    def unload(self) -> None:
+        """FFmpeg kodlama oncesi 512MB Cloud Run sinirini korumak icin model bellegini bosaltir."""
+        self._ort_session = None
+        self._ort_input_name = ""
+        self._model = None
+
     def track_frame(self, frame: np.ndarray) -> FrameDetections:
         """Bir karede futbolculari (ve istege bagli topu) tespit edip takip eder."""
         if self.use_onnx:

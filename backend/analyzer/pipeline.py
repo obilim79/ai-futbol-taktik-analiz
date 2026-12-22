@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import gc
 import json
 import tempfile
 import time
@@ -339,6 +340,13 @@ class FootballTacticalAnalyzer:
             )
 
             actual_duration = frames_processed / out_fps if out_fps > 0 else 0.0
+
+            # Cloud Run 512MB bellek siniri: FFmpeg baslamadan once ONNX modeli ve kare tamponlarini bosalt
+            self.detector.unload()
+            pitch_3d = None
+            renderer = None
+            gc.collect()
+
             audio_preserved = finalize_mp4_with_ffmpeg(
                 raw_video_path=raw_mp4,
                 source_video_path=in_path,
