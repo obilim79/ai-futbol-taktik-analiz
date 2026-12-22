@@ -141,11 +141,54 @@ export interface TrackingPayload {
   pitch: { length_m: number; width_m: number }
   pitch_zone?: 'penalty_left' | 'penalty_right' | 'midfield'
   goal_side?: 'left' | 'right' | null
+  goal_time?: number | null
   fps: number
   duration_sec: number
   title: string
-  teams: Record<string, { name: string; color: string }>
+  teams: Record<string, { name: string; color: string; kit_id?: string }>
+  player_meta?: Record<string, { name: string; number: number; team: number }>
   events?: TacticalEvent[]
   commentary?: TacticalCommentary
   frames: TrackingFrame[]
+}
+
+export interface StudioPlayer {
+  id: number
+  name: string
+  number: number
+  team: 0 | 1 | 2 // 0 = Takım A, 1 = Takım B, 2 = Kaleci
+}
+
+export interface StudioKeyframe {
+  id: string
+  tag: string
+  subtitle: string
+  durationSec: number
+  isGoal: boolean
+  positions: Record<number, Point2D>
+  ball: Point2D
+  ballHeight?: number
+}
+
+export interface StudioArrow {
+  id: string
+  keyframeIdx: number
+  type: 'pass' | 'run' | 'shot' | 'zone'
+  fromId?: number | null
+  toId?: number | null // null => kale hedefi (pass/shot/run)
+  fromPoint?: Point2D
+  toPoint?: Point2D
+  label: string
+}
+
+export interface StudioProject {
+  title: string
+  pitchZone: 'penalty_left' | 'penalty_right' | 'midfield'
+  teamAName: string
+  teamBName: string
+  teamAKitId: string
+  teamBKitId: string
+  players: StudioPlayer[]
+  keyframes: StudioKeyframe[]
+  arrows: StudioArrow[]
 }

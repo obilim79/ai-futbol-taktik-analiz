@@ -67,6 +67,13 @@ const ZONE_LABELS: Record<PitchZone, string> = {
 interface Stadium3DViewerProps {
   tracking: TrackingPayload
   trackingDownloadUrl?: string | null
+  initialTeamAName?: string
+  initialTeamBName?: string
+  initialTeamAKitId?: string
+  initialTeamBKitId?: string
+  initialPlayerNames?: Record<number, string>
+  initialTeamOverrides?: Record<number, number>
+  compactStudio?: boolean
 }
 
 interface PlayerRig {
@@ -608,32 +615,63 @@ function disposeEventVisual(v: DynamicEventVisual): void {
 export default function Stadium3DViewer({
   tracking,
   trackingDownloadUrl,
+  initialTeamAName,
+  initialTeamBName,
+  initialTeamAKitId,
+  initialTeamBKitId,
+  initialPlayerNames,
+  initialTeamOverrides,
+  compactStudio = false,
 }: Stadium3DViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null)
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null)
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('pozisyon360')
   const [isPlaying, setIsPlaying] = useState(true)
   const [speed, setSpeed] = useState(1)
   const [currentTime, setCurrentTime] = useState(0)
   const [voiceEnabled, setVoiceEnabled] = useState(false)
-  const [showStudio, setShowStudio] = useState(true)
+  const [showStudio, setShowStudio] = useState(!compactStudio)
+  const [isRecording, setIsRecording] = useState(false)
+  const [recordMsg, setRecordMsg] = useState<string | null>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
 
   const initialZone: PitchZone =
     tracking.pitch_zone || tracking.commentary?.pitch_zone || 'midfield'
   const [pitchZone, setPitchZone] = useState<PitchZone>(initialZone)
 
-  const [teamAName, setTeamAName] = useState('Takım A')
-  const [teamBName, setTeamBName] = useState('Takım B')
-  const [teamAKitId, setTeamAKitId] = useState<string>(() =>
-    guessKitFromHex(tracking.teams?.['0']?.color, 'white').id,
+  const [teamAName, setTeamAName] = useState(
+    initialTeamAName || tracking.teams?.['0']?.name || 'Takım A',
+  )
+  const [teamBName, setTeamBName] = useState(
+    initialTeamBName || tracking.teams?.['1']?.name || 'Takım B',
+  )
+  const [teamAKitId, setTeamAKitId] = useState<string>(
+    () =>
+      initialTeamAKitId ||
+      tracking.teams?.['0']?.kit_id ||
+      guessKitFromHex(tracking.teams?.['0']?.color, 'white').id,
   )
   const [teamBKitId, setTeamBKitId] = useState<string>(() => {
+    if (initialTeamBKitId) return initialTeamBKitId
+    if (tracking.teams?.['1']?.kit_id) return tracking.teams['1'].kit_id
     const aId = guessKitFromHex(tracking.teams?.['0']?.color, 'white').id
     const bGuess = guessKitFromHex(tracking.teams?.['1']?.color, 'rize').id
     return bGuess === aId ? 'blue' : bGuess
   })
 
-  const [playerNames, setPlayerNames] = useState<Record<number, string>>({})
-  const [teamOverrides, setTeamOverrides] = useState<Record<number, number>>({})
+  const [playerNames, setPlayerNames] = useState<Record<number, string>>(() => {
+    if (initialPlayerNames) return { ...initialPlayerNames }
+    const out: Record<number, string> = {}
+    if (tracking.player_meta) {
+      for (const [k, v] of Object.entries(tracking.player_meta)) {
+        out[Number(k)] = v.name
+      }
+    }
+    return out
+  })
+  const [teamOverrides, setTeamOverrides] = useState<Record<number, number>>(
+    () => (initialTeamOverrides ? { ...initialTeamOverrides } : {}),
+  )
   const [customBeats, setCustomBeats] = useState<CommentaryBeat[]>(
     () => tracking.commentary?.beats || [],
   )
@@ -652,6 +690,30 @@ export default function Stadium3DViewer({
     setTacticalEvents(tracking.events || tracking.commentary?.events || [])
     setPitchZone(tracking.pitch_zone || tracking.commentary?.pitch_zone || 'midfield')
   }, [tracking])
+
+  useEffect(() => {
+    if (initialPlayerNames) setPlayerNames({ ...initialPlayerNames })
+  }, [initialPlayerNames])
+
+  useEffect(() => {
+    if (initialTeamOverrides) setTeamOverrides({ ...initialTeamOverrides })
+  }, [initialTeamOverrides])
+
+  useEffect(() => {
+    if (initialTeamAKitId) setTeamAKitId(initialTeamAKitId)
+  }, [initialTeamAKitId])
+
+  useEffect(() => {
+    if (initialTeamBKitId) setTeamBKitId(initialTeamBKitId)
+  }, [initialTeamBKitId])
+
+  useEffect(() => {
+    if (initialTeamAName) setTeamAName(initialTeamAName)
+  }, [initialTeamAName])
+
+  useEffect(() => {
+    if (initialTeamBName) setTeamBName(initialTeamBName)
+  }, [initialTeamBName])
 
   const teamAKit = useMemo(
     () => KIT_PRESETS.find((k) => k.id === teamAKitId) || KIT_PRESETS[0],
@@ -894,6 +956,7 @@ export default function Stadium3DViewer({
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
     container.innerHTML = ''
     container.appendChild(renderer.domElement)
+    canvasElRef.current = renderer.domElement
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x164e24, 0.95)
     scene.add(hemi)
@@ -930,8 +993,10 @@ export default function Stadium3DViewer({
     pitch.receiveShadow = true
     scene.add(pitch)
 
-    scene.add(buildGoal(0.3, 1))
-    scene.add(buildGoal(PITCH_LEN - 0.3, -1))
+    const leftGoal = buildGoal(0.3, 1)
+    const rightGoal = buildGoal(PITCH_LEN - 0.3, -1)
+    scene.add(leftGoal)
+    scene.add(rightGoal)
 
     // Savunma hatti kesikli mavi cizgi
     const defLineGeo = new THREE.BufferGeometry().setFromPoints([
@@ -1165,17 +1230,18 @@ export default function Stadium3DViewer({
           const displayLabel =
             namesRef.current[p.id]?.trim() ||
             (effectiveTeam === 2 ? 'Kaleci' : effectiveTeam === 3 ? 'Hakem' : `#${p.id}`)
+          const jerseyNum = tracking.player_meta?.[String(p.id)]?.number ?? p.id
           const isFocus = focusIdsRef.current.includes(p.id)
-          const styleKey = `${kit.id}|${displayLabel}|${isFocus ? 1 : 0}`
+          const styleKey = `${kit.id}|${displayLabel}|${jerseyNum}|${isFocus ? 1 : 0}`
 
           let rig = rigs.get(p.id)
           if (!rig) {
-            rig = build3DPlayer(p.id, kit, displayLabel)
+            rig = build3DPlayer(jerseyNum, kit, displayLabel)
             scene.add(rig.group)
             rigs.set(p.id, rig)
           } else if (rig.appliedKey !== styleKey) {
             if (rig.torsoMat.map) rig.torsoMat.map.dispose()
-            rig.torsoMat.map = createJerseyTexture(kit, p.id)
+            rig.torsoMat.map = createJerseyTexture(kit, jerseyNum)
             rig.torsoMat.needsUpdate = true
             rig.shortsMat.color.set(kit.shorts)
             rig.socksMat.color.set(kit.primary)
@@ -1362,6 +1428,18 @@ export default function Stadium3DViewer({
       camera.position.copy(camPosSmooth)
       camera.lookAt(focusSmooth)
 
+      // Gol ani: kale aginda yumusak titreme / dalgalanma
+      const gt = tracking.goal_time
+      if (gt !== null && gt !== undefined && tNow >= gt && tNow <= gt + 1.4) {
+        const decay = 1 - (tNow - gt) / 1.4
+        const shake = Math.sin((tNow - gt) * 42) * 0.14 * decay
+        const targetGoal = zMode === 'penalty_right' ? rightGoal : leftGoal
+        targetGoal.position.x = (zMode === 'penalty_right' ? PITCH_LEN - 0.3 : 0.3) + shake
+      } else {
+        leftGoal.position.x = 0.3
+        rightGoal.position.x = PITCH_LEN - 0.3
+      }
+
       renderer.render(scene, camera)
     }
 
@@ -1386,12 +1464,72 @@ export default function Stadium3DViewer({
     lastSpokenIdxRef.current = -1
   }
 
+  const handleRecordVideo = () => {
+    const canvas = canvasElRef.current
+    if (!canvas) return
+    if (isRecording && recorderRef.current) {
+      recorderRef.current.stop()
+      return
+    }
+    if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
+      setRecordMsg('Bu tarayıcı doğrudan video kaydını desteklemiyor; ekran kaydı kullanabilirsin.')
+      return
+    }
+    const stream = canvas.captureStream(30)
+    const mimeType = MediaRecorder.isTypeSupported('video/mp4')
+      ? 'video/mp4'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm'
+    const recorder = new MediaRecorder(stream, { mimeType })
+    const chunks: BlobPart[] = []
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data)
+    }
+    recorder.onstop = () => {
+      setIsRecording(false)
+      const blob = new Blob(chunks, { type: mimeType })
+      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm'
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `pozisyon360-3d.${ext}`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+      setRecordMsg(`3D video (${ext.toUpperCase()}) indirildi.`)
+      window.setTimeout(() => setRecordMsg(null), 3000)
+    }
+    recorderRef.current = recorder
+    timeRef.current = 0
+    setCurrentTime(0)
+    setIsPlaying(true)
+    setIsRecording(true)
+    setRecordMsg('Kayıt alınıyor...')
+    recorder.start()
+    window.setTimeout(() => {
+      if (recorder.state === 'recording') recorder.stop()
+    }, Math.min(20000, Math.round(duration * 1000) + 350))
+  }
+
   const progressRatio = Math.max(0, Math.min(1, currentTime / duration))
+  const isGoalFlash =
+    tracking.goal_time !== null &&
+    tracking.goal_time !== undefined &&
+    currentTime >= tracking.goal_time &&
+    currentTime <= duration
 
   return (
     <div className="stadium-3d-wrap">
       <div className="stadium-3d-stage">
         <div ref={mountRef} className="stadium-3d-canvas" id="stadium-3d-canvas" />
+
+        {isGoalFlash && (
+          <div className="goal-banner" aria-live="polite">
+            GOL!
+          </div>
+        )}
 
         <div className="stadium-overlay-top">
           <span className="stadium-pill">3D • {ZONE_LABELS[pitchZone]}</span>
@@ -1479,7 +1617,20 @@ export default function Stadium3DViewer({
         </button>
       </div>
 
+      {/* 3D Video Kaydet */}
+      <div className="record-bar">
+        <button
+          type="button"
+          className={`btn-secondary record-btn${isRecording ? ' is-rec' : ''}`}
+          onClick={handleRecordVideo}
+        >
+          {isRecording ? '⏹ Kaydı Durdur' : '● 3D Videoyu Kaydet'}
+        </button>
+        {recordMsg && <span className="panel-hint">{recordMsg}</span>}
+      </div>
+
       {/* Pozisyon 360 Stüdyo */}
+      {!compactStudio && (
       <div className="studio-box">
         <div className="options-collapse-head">
           <div>
@@ -1765,6 +1916,7 @@ export default function Stadium3DViewer({
           </div>
         )}
       </div>
+      )}
 
       {trackingDownloadUrl && (
         <a href={trackingDownloadUrl} download className="btn-secondary unity-json-link">

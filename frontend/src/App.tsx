@@ -10,6 +10,7 @@ import {
   setRuntimeApiBaseUrl,
   uploadVideoForAnalysis,
 } from './api'
+import ManualTacticalStudio from './ManualTacticalStudio'
 import Stadium3DViewer from './Stadium3DViewer'
 import type {
   AnalysisOptions,
@@ -54,6 +55,7 @@ function formatDuration(sec: number | null): string {
 }
 
 export default function App() {
+  const [workspaceMode, setWorkspaceMode] = useState<'manual' | 'auto'>('manual')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
@@ -294,12 +296,40 @@ export default function App() {
         <div>
           <h1 className="app-title">Futbol Taktik Analiz</h1>
           <p className="app-subtitle">
-            Videoyu seçip <strong>Analizi Başlat</strong>’a dokunun; oyuncular
-            otomatik işaretlensin.
+            Adım adım <strong>Pozisyon 360</strong> 3D animasyon kur veya
+            gerçek videonun üzerine elle çiz.
           </p>
         </div>
       </header>
 
+      {/* Çalışma Modu Seçici */}
+      <div className="workspace-switcher" role="tablist" aria-label="Çalışma modu">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceMode === 'manual'}
+          id="tab-manual-studio"
+          className={`segment-btn${workspaceMode === 'manual' ? ' is-active' : ''}`}
+          onClick={() => setWorkspaceMode('manual')}
+        >
+          Manuel 3D Stüdyo (Önerilen)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceMode === 'auto'}
+          id="tab-auto-track"
+          className={`segment-btn${workspaceMode === 'auto' ? ' is-active' : ''}`}
+          onClick={() => setWorkspaceMode('auto')}
+        >
+          Otomatik Video Takip
+        </button>
+      </div>
+
+      {workspaceMode === 'manual' ? (
+        <ManualTacticalStudio />
+      ) : (
+        <>
       {/* Sunucu Bağlantı Durumu */}
       <section className="server-bar" aria-label="Sunucu bağlantı durumu">
         <div className="server-bar-top">
@@ -310,7 +340,7 @@ export default function App() {
             />
             <span className="server-status-text" id="server-status-text">
               {serverStatus === 'online'
-                ? `Analiz Sunucusu Hazır • v8${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                ? `Analiz Sunucusu Hazır • v9${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
                 : serverStatus === 'checking'
                   ? 'Sunucu kontrol ediliyor...'
                   : 'Sunucu bağlantısı gerekli'}
@@ -913,6 +943,8 @@ export default function App() {
             )}
           </section>
         )}
+        </>
+      )}
     </main>
   )
 }
