@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type {
   CommentaryBeat,
+  Point2D,
+  TacticalEvent,
   TrackingFrame,
   TrackingPayload,
   TrackingPlayerFrame,
@@ -9,6 +11,7 @@ import type {
 
 type CameraPreset = 'pozisyon360' | 'broadcast' | 'topdown' | 'free'
 type KitPattern = 'solid' | 'stripes' | 'halves'
+type PitchZone = 'penalty_left' | 'penalty_right' | 'midfield'
 
 interface KitPreset {
   id: string
@@ -30,6 +33,37 @@ const KIT_PRESETS: KitPreset[] = [
   { id: 'blue', label: 'Mavi', primary: '#2563eb', secondary: '#ffffff', shorts: '#ffffff', pattern: 'solid' },
 ]
 
+const GK_KIT: KitPreset = {
+  id: 'gk-orange',
+  label: 'Kaleci',
+  primary: '#f97316',
+  secondary: '#111827',
+  shorts: '#111827',
+  pattern: 'solid',
+}
+
+const REF_KIT: KitPreset = {
+  id: 'ref-yellow',
+  label: 'Hakem',
+  primary: '#eab308',
+  secondary: '#111827',
+  shorts: '#111827',
+  pattern: 'solid',
+}
+
+const EVENT_TYPE_LABEL: Record<TacticalEvent['type'], string> = {
+  pass: 'Pas Oku',
+  run: 'Koşu Oku',
+  shot: 'Şut Oku',
+  zone: 'Tehlike Bölgesi',
+}
+
+const ZONE_LABELS: Record<PitchZone, string> = {
+  penalty_left: 'Sol Ceza Sahası',
+  penalty_right: 'Sağ Ceza Sahası',
+  midfield: 'Orta Saha',
+}
+
 interface Stadium3DViewerProps {
   tracking: TrackingPayload
   trackingDownloadUrl?: string | null
@@ -49,6 +83,18 @@ interface PlayerRig {
   arrow: THREE.Group
   labelSprite: THREE.Sprite
   appliedKey: string
+}
+
+interface DynamicEventVisual {
+  event: TacticalEvent
+  group: THREE.Group
+  curve?: THREE.CatmullRomCurve3
+  tube?: THREE.Mesh
+  shadowTube?: THREE.Mesh
+  head?: THREE.Mesh
+  zoneFill?: THREE.Mesh
+  zoneRing?: THREE.LineLoop
+  totalIndices?: number
 }
 
 const PITCH_LEN = 105
@@ -77,8 +123,8 @@ function createPitchTexture(): THREE.CanvasTexture {
   const sx = (m: number) => (m / PITCH_LEN) * w
   const sy = (m: number) => (m / PITCH_WID) * h
 
-  ctx.strokeStyle = 'rgba(244, 249, 245, 0.92)'
-  ctx.fillStyle = 'rgba(244, 249, 245, 0.92)'
+  ctx.strokeStyle = 'rgba(244, 249, 245, 0.94)'
+  ctx.fillStyle = 'rgba(244, 249, 245, 0.94)'
   ctx.lineWidth = 6
 
   ctx.strokeRect(sx(0.4), sy(0.4), sx(PITCH_LEN - 0.8), sy(PITCH_WID - 0.8))
@@ -161,16 +207,15 @@ function createJerseyTexture(kit: KitPreset, trackId: number): THREE.CanvasTextu
   } else {
     ctx.fillStyle = kit.primary
     ctx.fillRect(0, 0, c.width, c.height)
-    // Ince yaka & omuz seridi
     ctx.fillStyle = kit.secondary
     ctx.fillRect(0, 0, c.width, 12)
   }
 
-  // Sirt numarasi (forma arkasinda)
-  const numStr = String(trackId % 100)
+  const numStr = kit.id === 'gk-orange' ? '1' : kit.id === 'ref-yellow' ? 'H' : String(trackId % 100)
   const isLight =
     kit.primary.toLowerCase() === '#f8fafc' ||
-    kit.primary.toLowerCase() === '#facc15'
+    kit.primary.toLowerCase() === '#facc15' ||
+    kit.primary.toLowerCase() === '#eab308'
   ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc'
   ctx.font = 'bold 54px -apple-system, BlinkMacSystemFont, sans-serif'
   ctx.textAlign = 'center'
@@ -202,9 +247,7 @@ function updateBadgeTexture(
   const y0 = (c.height - pillH) / 2
 
   ctx.clearRect(0, 0, c.width, c.height)
-  ctx.fillStyle = highlighted
-    ? 'rgba(20, 28, 38, 0.96)'
-    : 'rgba(13, 19, 27, 0.88)'
+  ctx.fillStyle = highlighted ? 'rgba(20, 28, 38, 0.96)' : 'rgba(13, 19, 27, 0.88)'
   ctx.strokeStyle = highlighted ? '#facc15' : 'rgba(255, 255, 255, 0.30)'
   ctx.lineWidth = highlighted ? 4 : 2.5
 
@@ -213,7 +256,6 @@ function updateBadgeTexture(
   ctx.fill()
   ctx.stroke()
 
-  // Takim renk noktasi
   ctx.fillStyle = dotHex
   ctx.beginPath()
   ctx.arc(x0 + 24, c.height / 2, 9, 0, Math.PI * 2)
@@ -236,21 +278,21 @@ function buildGoal(xPos: number, facingDir: number): THREE.Group {
   const group = new THREE.Group()
   const postMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
-    roughness: 0.35,
-    metalness: 0.2,
+    roughness: 0.3,
+    metalness: 0.25,
   })
   const netMat = new THREE.MeshBasicMaterial({
-    color: 0xe2e8f0,
+    color: 0xf1f5f9,
     wireframe: true,
     transparent: true,
-    opacity: 0.26,
+    opacity: 0.34,
   })
 
   const goalW = 7.32
   const goalH = 2.44
-  const depth = 2.2
+  const depth = 2.35
 
-  const postGeo = new THREE.CylinderGeometry(0.08, 0.08, goalH, 10)
+  const postGeo = new THREE.CylinderGeometry(0.09, 0.09, goalH, 10)
   const leftPost = new THREE.Mesh(postGeo, postMat)
   leftPost.position.set(0, goalH / 2, -goalW / 2)
   leftPost.castShadow = true
@@ -261,7 +303,7 @@ function buildGoal(xPos: number, facingDir: number): THREE.Group {
   rightPost.castShadow = true
   group.add(rightPost)
 
-  const crossbarGeo = new THREE.CylinderGeometry(0.08, 0.08, goalW, 10)
+  const crossbarGeo = new THREE.CylinderGeometry(0.09, 0.09, goalW, 10)
   crossbarGeo.rotateX(Math.PI / 2)
   const crossbar = new THREE.Mesh(crossbarGeo, postMat)
   crossbar.position.set(0, goalH, 0)
@@ -278,15 +320,19 @@ function buildGoal(xPos: number, facingDir: number): THREE.Group {
   roofNet.position.set(-facingDir * (depth / 2), goalH, 0)
   group.add(roofNet)
 
+  const sideGeo = new THREE.PlaneGeometry(depth, goalH, 4, 5)
+  const sideA = new THREE.Mesh(sideGeo, netMat)
+  sideA.position.set(-facingDir * (depth / 2), goalH / 2, -goalW / 2)
+  group.add(sideA)
+  const sideB = new THREE.Mesh(sideGeo, netMat)
+  sideB.position.set(-facingDir * (depth / 2), goalH / 2, goalW / 2)
+  group.add(sideB)
+
   group.position.set(xPos, 0, PITCH_WID / 2)
   return group
 }
 
-function build3DPlayer(
-  trackId: number,
-  kit: KitPreset,
-  label: string,
-): PlayerRig {
+function build3DPlayer(trackId: number, kit: KitPreset, label: string): PlayerRig {
   const group = new THREE.Group()
 
   const kitTex = createJerseyTexture(kit, trackId)
@@ -297,26 +343,24 @@ function build3DPlayer(
   const hairMat = new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.8 })
   const bootMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 })
 
-  // Ayak halkasi
-  const ringGeo = new THREE.RingGeometry(0.62, 0.82, 28)
+  const ringGeo = new THREE.RingGeometry(0.62, 0.84, 28)
   ringGeo.rotateX(-Math.PI / 2)
   const ringMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(kit.primary),
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.86,
     side: THREE.DoubleSide,
   })
   const ring = new THREE.Mesh(ringGeo, ringMat)
   ring.position.y = 0.04
   group.add(ring)
 
-  // Odak oyuncusu altin vurgu halkasi
-  const spotGeo = new THREE.RingGeometry(0.92, 1.32, 32)
+  const spotGeo = new THREE.RingGeometry(0.95, 1.42, 36)
   spotGeo.rotateX(-Math.PI / 2)
   const spotMat = new THREE.MeshBasicMaterial({
     color: 0xfacc15,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.94,
     side: THREE.DoubleSide,
   })
   const spotlightRing = new THREE.Mesh(spotGeo, spotMat)
@@ -324,19 +368,16 @@ function build3DPlayer(
   spotlightRing.visible = false
   group.add(spotlightRing)
 
-  // Govde (desenli + sirt numarali 3D forma)
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.27, 0.74, 14), torsoMat)
   torso.position.y = 1.24
   torso.castShadow = true
   group.add(torso)
 
-  // Sort
-  const shorts = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.30, 0.32, 12), shortsMat)
+  const shorts = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.32, 12), shortsMat)
   shorts.position.y = 0.78
   shorts.castShadow = true
   group.add(shorts)
 
-  // Kafa + sac
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), skinMat)
   head.position.y = 1.82
   head.castShadow = true
@@ -349,7 +390,6 @@ function build3DPlayer(
   hair.position.y = 1.85
   group.add(hair)
 
-  // Hareketli bacaklar + tozluk + krampon
   const makeLeg = (xOff: number) => {
     const pivot = new THREE.Group()
     pivot.position.set(xOff, 0.72, 0)
@@ -370,7 +410,6 @@ function build3DPlayer(
   const rightLeg = makeLeg(0.14)
   group.add(leftLeg, rightLeg)
 
-  // Hareketli kollar
   const makeArm = (xOff: number) => {
     const pivot = new THREE.Group()
     pivot.position.set(xOff, 1.52, 0)
@@ -378,7 +417,7 @@ function build3DPlayer(
     sleeve.position.y = -0.13
     pivot.add(sleeve)
     const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.34, 8), skinMat)
-    forearm.position.y = -0.40
+    forearm.position.y = -0.4
     pivot.add(forearm)
     return pivot
   }
@@ -387,12 +426,8 @@ function build3DPlayer(
   const rightArm = makeArm(0.39)
   group.add(leftArm, rightArm)
 
-  // 3D Parlak Sari Zemin Oku
   const arrow = new THREE.Group()
-  const arrowMat = new THREE.MeshBasicMaterial({
-    color: 0xfacc15,
-    side: THREE.DoubleSide,
-  })
+  const arrowMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
   const shaftGeo = new THREE.PlaneGeometry(0.28, 1.0)
   shaftGeo.rotateX(-Math.PI / 2)
   const shaft = new THREE.Mesh(shaftGeo, arrowMat)
@@ -409,8 +444,8 @@ function build3DPlayer(
 
   const mat = new THREE.SpriteMaterial({ transparent: true, depthTest: false })
   const labelSprite = new THREE.Sprite(mat)
-  labelSprite.scale.set(4.0, 0.95, 1)
-  labelSprite.position.set(0, 2.72, 0)
+  labelSprite.scale.set(4.1, 0.96, 1)
+  labelSprite.position.set(0, 2.74, 0)
   labelSprite.renderOrder = 10
   updateBadgeTexture(labelSprite, label, kit.primary, false)
   group.add(labelSprite)
@@ -436,10 +471,138 @@ function guessKitFromHex(hex: string | undefined, fallbackId: string): KitPreset
   if (!hex) return KIT_PRESETS.find((k) => k.id === fallbackId) || KIT_PRESETS[0]
   const c = new THREE.Color(hex)
   const lum = c.r * 0.299 + c.g * 0.587 + c.b * 0.114
-  if (lum > 0.72) return KIT_PRESETS[0] // Beyaz
-  if (c.r > 0.65 && c.g < 0.35 && c.b < 0.35) return KIT_PRESETS[6] // Kirmizi
-  if (c.b > 0.55 && c.r < 0.4) return KIT_PRESETS[7] // Mavi
+  if (lum > 0.72) return KIT_PRESETS[0]
+  if (c.r > 0.65 && c.g < 0.35 && c.b < 0.35) return KIT_PRESETS[6]
+  if (c.b > 0.55 && c.r < 0.4) return KIT_PRESETS[7]
   return KIT_PRESETS.find((k) => k.id === fallbackId) || KIT_PRESETS[7]
+}
+
+function findPlayerPosAt(
+  frames: TrackingFrame[],
+  playerId: number | null | undefined,
+  targetTime: number,
+): Point2D | null {
+  if (playerId === null || playerId === undefined || !frames.length) return null
+  let bestFrame = frames[0]
+  let bestDt = Math.abs(frames[0].t - targetTime)
+  for (const fr of frames) {
+    const dt = Math.abs(fr.t - targetTime)
+    if (dt < bestDt) {
+      bestDt = dt
+      bestFrame = fr
+    }
+  }
+  const found = bestFrame.players.find((p) => p.id === playerId)
+  return found ? { x: found.x, z: found.z } : null
+}
+
+function buildDynamicEventVisual(ev: TacticalEvent): DynamicEventVisual | null {
+  const group = new THREE.Group()
+
+  if (ev.type === 'zone' && ev.x !== undefined && ev.z !== undefined) {
+    const rx = Math.max(2.0, ev.rx ?? 5.5)
+    const rz = Math.max(2.0, ev.rz ?? 4.0)
+    const fillGeo = new THREE.CircleGeometry(1, 36)
+    fillGeo.rotateX(-Math.PI / 2)
+    fillGeo.scale(rx, 1, rz)
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+    const zoneFill = new THREE.Mesh(fillGeo, fillMat)
+    zoneFill.position.set(ev.x, 0.09, ev.z)
+    group.add(zoneFill)
+
+    const ringPts: THREE.Vector3[] = []
+    for (let i = 0; i < 40; i++) {
+      const a = (i / 40) * Math.PI * 2
+      ringPts.push(new THREE.Vector3(Math.cos(a) * rx, 0.12, Math.sin(a) * rz))
+    }
+    const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPts)
+    const ringMat = new THREE.LineBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.85,
+    })
+    const zoneRing = new THREE.LineLoop(ringGeo, ringMat)
+    zoneRing.position.set(ev.x, 0, ev.z)
+    group.add(zoneRing)
+    return { event: ev, group, zoneFill, zoneRing }
+  }
+
+  let pts3: THREE.Vector3[] = []
+  if (ev.type === 'run' && ev.points && ev.points.length >= 2) {
+    pts3 = ev.points.map((pt) => new THREE.Vector3(pt.x, 0.18, pt.z))
+  } else if ((ev.type === 'pass' || ev.type === 'shot') && ev.from && ev.to) {
+    const start = new THREE.Vector3(ev.from.x, 0.28, ev.from.z)
+    const end = new THREE.Vector3(
+      ev.to.x,
+      ev.type === 'shot' ? 1.15 : 0.28,
+      ev.to.z,
+    )
+    const mid = start.clone().lerp(end, 0.5)
+    const dist = start.distanceTo(end)
+    mid.y = ev.type === 'shot' ? Math.min(2.1, 0.8 + dist * 0.05) : Math.min(1.8, 0.4 + dist * 0.06)
+    pts3 = [start, mid, end]
+  } else {
+    return null
+  }
+
+  const curve = new THREE.CatmullRomCurve3(pts3)
+  const tubularSegs = 40
+  const radialSegs = 8
+  const radius = ev.type === 'shot' ? 0.22 : ev.type === 'pass' ? 0.19 : 0.15
+  const colorHex = ev.type === 'shot' ? 0xf97316 : ev.type === 'pass' ? 0xfacc15 : 0x38bdf8
+
+  const tubeGeo = new THREE.TubeGeometry(curve, tubularSegs, radius, radialSegs, false)
+  const tubeMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.94,
+  })
+  const tube = new THREE.Mesh(tubeGeo, tubeMat)
+  tube.renderOrder = 4
+  group.add(tube)
+
+  // Zemin golgesi (okun havada ucuyormus gibi net derinlik verir)
+  const groundPts = pts3.map((p) => new THREE.Vector3(p.x, 0.07, p.z))
+  const groundCurve = new THREE.CatmullRomCurve3(groundPts)
+  const shadowGeo = new THREE.TubeGeometry(groundCurve, tubularSegs, radius * 0.9, 6, false)
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x0b1116,
+    transparent: true,
+    opacity: 0.32,
+  })
+  const shadowTube = new THREE.Mesh(shadowGeo, shadowMat)
+  group.add(shadowTube)
+
+  const headGeo = new THREE.ConeGeometry(radius * 2.75, radius * 5.8, 12)
+  headGeo.rotateX(Math.PI / 2)
+  const headMat = new THREE.MeshBasicMaterial({
+    color: ev.type === 'shot' ? 0xfef08a : colorHex,
+  })
+  const head = new THREE.Mesh(headGeo, headMat)
+  head.renderOrder = 5
+  group.add(head)
+
+  const totalIndices = tubeGeo.index ? tubeGeo.index.count : tubeGeo.attributes.position.count
+  return { event: ev, group, curve, tube, shadowTube, head, totalIndices }
+}
+
+function disposeEventVisual(v: DynamicEventVisual): void {
+  v.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineLoop) {
+      obj.geometry.dispose()
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m.dispose())
+      } else {
+        obj.material.dispose()
+      }
+    }
+  })
 }
 
 export default function Stadium3DViewer({
@@ -454,7 +617,10 @@ export default function Stadium3DViewer({
   const [voiceEnabled, setVoiceEnabled] = useState(false)
   const [showStudio, setShowStudio] = useState(true)
 
-  // Gercek takim isimleri ve formalari (kullanici aninda degistirebilir)
+  const initialZone: PitchZone =
+    tracking.pitch_zone || tracking.commentary?.pitch_zone || 'midfield'
+  const [pitchZone, setPitchZone] = useState<PitchZone>(initialZone)
+
   const [teamAName, setTeamAName] = useState('Takım A')
   const [teamBName, setTeamBName] = useState('Takım B')
   const [teamAKitId, setTeamAKitId] = useState<string>(() =>
@@ -466,15 +632,25 @@ export default function Stadium3DViewer({
     return bGuess === aId ? 'blue' : bGuess
   })
 
-  // Oyuncu isimleri ve manuel takim duzeltmeleri
   const [playerNames, setPlayerNames] = useState<Record<number, string>>({})
   const [teamOverrides, setTeamOverrides] = useState<Record<number, number>>({})
   const [customBeats, setCustomBeats] = useState<CommentaryBeat[]>(
     () => tracking.commentary?.beats || [],
   )
+  const [tacticalEvents, setTacticalEvents] = useState<TacticalEvent[]>(
+    () => tracking.events || tracking.commentary?.events || [],
+  )
+
+  // Yeni cizim ekleme formu (iPhone'dan 2 dokunusla pas/kosu/sut/bolge oku ciz!)
+  const [drawType, setDrawType] = useState<TacticalEvent['type']>('pass')
+  const [drawFromId, setDrawFromId] = useState<string>('')
+  const [drawToId, setDrawToId] = useState<string>('goal')
+  const [drawNote, setDrawNote] = useState<string>('')
 
   useEffect(() => {
     setCustomBeats(tracking.commentary?.beats || [])
+    setTacticalEvents(tracking.events || tracking.commentary?.events || [])
+    setPitchZone(tracking.pitch_zone || tracking.commentary?.pitch_zone || 'midfield')
   }, [tracking])
 
   const teamAKit = useMemo(
@@ -488,11 +664,12 @@ export default function Stadium3DViewer({
 
   const keyPlayers = useMemo(() => {
     if (tracking.commentary?.key_players?.length) {
-      return tracking.commentary.key_players.slice(0, 8)
+      return tracking.commentary.key_players.slice(0, 10)
     }
     const counts = new Map<number, { id: number; team: number; frames: number; max_speed: number }>()
     for (const fr of tracking.frames) {
       for (const p of fr.players) {
+        if (p.team === 3) continue
         const cur = counts.get(p.id) || { id: p.id, team: p.team, frames: 0, max_speed: 0 }
         cur.frames += 1
         cur.max_speed = Math.max(cur.max_speed, Math.hypot(p.vx, p.vz))
@@ -501,10 +678,20 @@ export default function Stadium3DViewer({
     }
     return Array.from(counts.values())
       .sort((a, b) => b.frames - a.frames)
-      .slice(0, 8)
+      .slice(0, 10)
   }, [tracking])
 
-  // Aktif zaman dilimindeki taktik anlatim fazini bul ve {p:ID} isimlerini coz
+  useEffect(() => {
+    if (keyPlayers.length >= 1 && !drawFromId) {
+      setDrawFromId(String(keyPlayers[0].id))
+    }
+  }, [keyPlayers, drawFromId])
+
+  const playerLabel = (id: number | null | undefined) => {
+    if (id === null || id === undefined) return 'Oyuncu'
+    return playerNames[id]?.trim() || `#${id}`
+  }
+
   const activeBeatIdx = useMemo(() => {
     if (!customBeats.length) return -1
     const idx = customBeats.findIndex(
@@ -528,7 +715,7 @@ export default function Stadium3DViewer({
     ? resolveCommentaryText(activeBeat.text)
     : tracking.title || 'Pozisyon analizi'
 
-  // Ucretsiz Turkce Sesli Anlatim (iPhone Safari Web Speech API)
+  // Ucretsiz Turkce sesli anlatim (Web Speech API)
   const lastSpokenIdxRef = useRef<number>(-1)
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
@@ -556,19 +743,116 @@ export default function Stadium3DViewer({
     }
   }, [])
 
-  // Three.js canli referanslari (yeniden sahne kurmadan aninda guncelleme)
+  const duration = Math.max(0.5, tracking.duration_sec || 1)
+
+  const handleAddDrawing = () => {
+    const fromNum = Number(drawFromId)
+    const startT = Math.max(0, Math.min(duration - 0.5, currentTime))
+    const endT = Math.min(duration, startT + 2.8)
+    const fromPos =
+      findPlayerPosAt(tracking.frames, Number.isFinite(fromNum) ? fromNum : null, startT) || {
+        x: pitchZone === 'penalty_left' ? 18 : pitchZone === 'penalty_right' ? 87 : 52,
+        z: 34,
+      }
+    const goalTarget: Point2D = {
+      x: pitchZone === 'penalty_right' ? 104.4 : 0.6,
+      z: 34,
+    }
+
+    let newEv: TacticalEvent
+    if (drawType === 'zone') {
+      newEv = {
+        id: `user-zone-${Date.now()}`,
+        type: 'zone',
+        start: Number(startT.toFixed(2)),
+        end: Number(endT.toFixed(2)),
+        x: fromPos.x,
+        z: fromPos.z,
+        rx: 5.5,
+        rz: 4.0,
+        label: drawNote.trim() || 'Boşluk Alanı',
+        auto: false,
+      }
+    } else if (drawType === 'run') {
+      const targetPos =
+        drawToId === 'goal'
+          ? goalTarget
+          : findPlayerPosAt(tracking.frames, Number(drawToId), endT) || {
+              x: pitchZone === 'penalty_left' ? Math.max(4, fromPos.x - 10) : Math.min(101, fromPos.x + 10),
+              z: fromPos.z,
+            }
+      const midPos = {
+        x: (fromPos.x + targetPos.x) * 0.5,
+        z: (fromPos.z + targetPos.z) * 0.5 + 1.8,
+      }
+      newEv = {
+        id: `user-run-${Date.now()}`,
+        type: 'run',
+        start: Number(startT.toFixed(2)),
+        end: Number(endT.toFixed(2)),
+        player_id: Number.isFinite(fromNum) ? fromNum : null,
+        points: [fromPos, midPos, targetPos],
+        label: drawNote.trim() || 'Koşu Yolu',
+        auto: false,
+      }
+    } else if (drawType === 'shot') {
+      newEv = {
+        id: `user-shot-${Date.now()}`,
+        type: 'shot',
+        start: Number(startT.toFixed(2)),
+        end: Number(endT.toFixed(2)),
+        from_id: Number.isFinite(fromNum) ? fromNum : null,
+        from: fromPos,
+        to: goalTarget,
+        label: drawNote.trim() || 'Şut',
+        auto: false,
+      }
+    } else {
+      const toNum = Number(drawToId)
+      const toPos =
+        drawToId === 'goal' || !Number.isFinite(toNum)
+          ? goalTarget
+          : findPlayerPosAt(tracking.frames, toNum, startT + 1.2) || {
+              x: Math.max(3, fromPos.x - 9),
+              z: fromPos.z + 4,
+            }
+      newEv = {
+        id: `user-pass-${Date.now()}`,
+        type: 'pass',
+        start: Number(startT.toFixed(2)),
+        end: Number(endT.toFixed(2)),
+        from_id: Number.isFinite(fromNum) ? fromNum : null,
+        to_id: drawToId === 'goal' || !Number.isFinite(toNum) ? null : toNum,
+        from: fromPos,
+        to: toPos,
+        label: drawNote.trim() || 'Ara Pas',
+        auto: false,
+      }
+    }
+
+    setTacticalEvents((prev) => [...prev, newEv])
+    setDrawNote('')
+  }
+
+  // Three.js canli referanslari
   const presetRef = useRef<CameraPreset>(cameraPreset)
+  const zoneRef = useRef<PitchZone>(pitchZone)
   const playingRef = useRef<boolean>(isPlaying)
   const speedRef = useRef<number>(speed)
   const timeRef = useRef<number>(0)
-  const orbitRef = useRef({ yaw: -0.45, pitch: 0.48, dist: 38 })
+  const orbitRef = useRef({ yaw: -0.45, pitch: 0.48, dist: 34 })
   const kitARef = useRef<KitPreset>(teamAKit)
   const kitBRef = useRef<KitPreset>(teamBKit)
   const namesRef = useRef<Record<number, string>>(playerNames)
   const teamOvRef = useRef<Record<number, number>>(teamOverrides)
-  const focusPlayerIdRef = useRef<number | null>(activeBeat?.focus_player_id ?? null)
+  const focusIdsRef = useRef<number[]>(
+    activeBeat?.focus_ids || (activeBeat?.focus_player_id != null ? [activeBeat.focus_player_id] : []),
+  )
+  const eventsRef = useRef<TacticalEvent[]>(tacticalEvents)
+  const rebuildEventsFnRef = useRef<(() => void) | null>(null)
 
   useEffect(() => { presetRef.current = cameraPreset }, [cameraPreset])
+  useEffect(() => { zoneRef.current = pitchZone }, [pitchZone])
   useEffect(() => { playingRef.current = isPlaying }, [isPlaying])
   useEffect(() => { speedRef.current = speed }, [speed])
   useEffect(() => { kitARef.current = teamAKit }, [teamAKit])
@@ -576,10 +860,17 @@ export default function Stadium3DViewer({
   useEffect(() => { namesRef.current = playerNames }, [playerNames])
   useEffect(() => { teamOvRef.current = teamOverrides }, [teamOverrides])
   useEffect(() => {
-    focusPlayerIdRef.current = activeBeat?.focus_player_id ?? null
+    focusIdsRef.current =
+      activeBeat?.focus_ids?.length
+        ? activeBeat.focus_ids
+        : activeBeat?.focus_player_id != null
+          ? [activeBeat.focus_player_id]
+          : []
   }, [activeBeat])
-
-  const duration = Math.max(0.5, tracking.duration_sec || 1)
+  useEffect(() => {
+    eventsRef.current = tacticalEvents
+    rebuildEventsFnRef.current?.()
+  }, [tacticalEvents])
 
   useEffect(() => {
     const container = mountRef.current
@@ -587,10 +878,10 @@ export default function Stadium3DViewer({
 
     const scene = new THREE.Scene()
     scene.background = new THREE.Color('#09111b')
-    scene.fog = new THREE.FogExp2('#09111b', 0.0052)
+    scene.fog = new THREE.FogExp2('#09111b', 0.0048)
 
     const width = container.clientWidth || 360
-    const height = container.clientHeight || 520
+    const height = container.clientHeight || 440
     const camera = new THREE.PerspectiveCamera(46, width / height, 0.5, 320)
 
     const renderer = new THREE.WebGLRenderer({
@@ -604,10 +895,10 @@ export default function Stadium3DViewer({
     container.innerHTML = ''
     container.appendChild(renderer.domElement)
 
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x164e24, 0.9)
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x164e24, 0.95)
     scene.add(hemi)
 
-    const sun = new THREE.DirectionalLight(0xfffbeb, 1.4)
+    const sun = new THREE.DirectionalLight(0xfffbeb, 1.45)
     sun.position.set(52, 62, 10)
     sun.castShadow = true
     sun.shadow.mapSize.width = 1024
@@ -642,17 +933,17 @@ export default function Stadium3DViewer({
     scene.add(buildGoal(0.3, 1))
     scene.add(buildGoal(PITCH_LEN - 0.3, -1))
 
-    // 3D Savunma hatti cizgisi (kesikli acik mavi taktik cizgi)
+    // Savunma hatti kesikli mavi cizgi
     const defLineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0.12, 2),
-      new THREE.Vector3(0, 0.12, PITCH_WID - 2),
+      new THREE.Vector3(0, 0.12, 8),
+      new THREE.Vector3(0, 0.12, PITCH_WID - 8),
     ])
     const defLineMat = new THREE.LineDashedMaterial({
       color: 0x38bdf8,
       dashSize: 1.6,
       gapSize: 1.1,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.72,
     })
     const defLine = new THREE.Line(defLineGeo, defLineMat)
     defLine.computeLineDistances()
@@ -699,13 +990,56 @@ export default function Stadium3DViewer({
       scene.add(head)
     }
 
+    // Canli 3D Futbol Topu + Parlak Zemin Halkasi
+    const ballGroup = new THREE.Group()
     const ballMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.34, 16, 16),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
+      new THREE.SphereGeometry(0.38, 16, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.2,
+        emissive: 0x334155,
+        emissiveIntensity: 0.25,
+      }),
     )
     ballMesh.castShadow = true
-    ballMesh.visible = false
-    scene.add(ballMesh)
+    ballGroup.add(ballMesh)
+    const ballHaloGeo = new THREE.RingGeometry(0.46, 0.72, 24)
+    ballHaloGeo.rotateX(-Math.PI / 2)
+    const ballHalo = new THREE.Mesh(
+      ballHaloGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+      }),
+    )
+    ballHalo.position.y = -0.32
+    ballGroup.add(ballHalo)
+    ballGroup.visible = false
+    scene.add(ballGroup)
+
+    // Dinamik 3D taktik cizim katmani (pas, kosu, sut, bolge)
+    const eventsLayer = new THREE.Group()
+    scene.add(eventsLayer)
+    let eventVisuals: DynamicEventVisual[] = []
+
+    const rebuildEventVisuals = () => {
+      for (const v of eventVisuals) {
+        eventsLayer.remove(v.group)
+        disposeEventVisual(v)
+      }
+      eventVisuals = []
+      for (const ev of eventsRef.current) {
+        const vis = buildDynamicEventVisual(ev)
+        if (vis) {
+          eventsLayer.add(vis.group)
+          eventVisuals.push(vis)
+        }
+      }
+    }
+    rebuildEventsFnRef.current = rebuildEventVisuals
+    rebuildEventVisuals()
 
     const rigs = new Map<number, PlayerRig>()
 
@@ -726,10 +1060,7 @@ export default function Stadium3DViewer({
       lastX = e.clientX
       lastY = e.clientY
       orbitRef.current.yaw -= dx * 0.008
-      orbitRef.current.pitch = Math.max(
-        0.16,
-        Math.min(1.38, orbitRef.current.pitch + dy * 0.007),
-      )
+      orbitRef.current.pitch = Math.max(0.16, Math.min(1.38, orbitRef.current.pitch + dy * 0.007))
     }
     const onPointerUp = () => {
       dragging = false
@@ -744,15 +1075,29 @@ export default function Stadium3DViewer({
     const onResize = () => {
       if (!container) return
       const nw = container.clientWidth || 360
-      const nh = container.clientHeight || 520
+      const nh = container.clientHeight || 440
       camera.aspect = nw / nh
       camera.updateProjectionMatrix()
       renderer.setSize(nw, nh)
     }
     window.addEventListener('resize', onResize)
 
-    const focusSmooth = new THREE.Vector3(PITCH_LEN / 2, 1.0, PITCH_WID / 2)
-    const camPosSmooth = new THREE.Vector3(PITCH_LEN / 2, 24, PITCH_WID + 18)
+    const initZone = zoneRef.current
+    const startFocus =
+      initZone === 'penalty_left'
+        ? new THREE.Vector3(12.5, 1.4, PITCH_WID / 2)
+        : initZone === 'penalty_right'
+          ? new THREE.Vector3(PITCH_LEN - 12.5, 1.4, PITCH_WID / 2)
+          : new THREE.Vector3(PITCH_LEN / 2, 1.0, PITCH_WID / 2)
+    const startCam =
+      initZone === 'penalty_left'
+        ? new THREE.Vector3(24, 15.5, PITCH_WID / 2 + 27)
+        : initZone === 'penalty_right'
+          ? new THREE.Vector3(PITCH_LEN - 24, 15.5, PITCH_WID / 2 + 27)
+          : new THREE.Vector3(PITCH_LEN / 2, 24, PITCH_WID + 18)
+
+    const focusSmooth = startFocus.clone()
+    const camPosSmooth = startCam.clone()
     let animId = 0
     let lastTs = performance.now()
     let uiSyncAcc = 0
@@ -760,7 +1105,7 @@ export default function Stadium3DViewer({
     const frames = tracking.frames || []
     const fps = Math.max(1, tracking.fps || 10)
     const attTeam = tracking.commentary?.attacking_team ?? 0
-    const attRight = tracking.commentary?.attacking_right ?? true
+    const attRight = tracking.commentary?.attacking_right ?? (initZone === 'penalty_right')
 
     const renderLoop = (now: number) => {
       animId = window.requestAnimationFrame(renderLoop)
@@ -780,8 +1125,11 @@ export default function Stadium3DViewer({
         }
       }
 
+      const tNow = timeRef.current
+      let realBallPos: THREE.Vector3 | null = null
+
       if (frames.length > 0) {
-        const fFloat = timeRef.current * fps
+        const fFloat = tNow * fps
         const i0 = Math.min(frames.length - 1, Math.max(0, Math.floor(fFloat)))
         const i1 = Math.min(frames.length - 1, i0 + 1)
         const alpha = Math.max(0, Math.min(1, fFloat - i0))
@@ -804,12 +1152,20 @@ export default function Stadium3DViewer({
           const z = pNext ? p.z + (pNext.z - p.z) * alpha : p.z
 
           const effectiveTeam =
-            teamOvRef.current[p.id] !== undefined
-              ? teamOvRef.current[p.id]
-              : p.team
-          const kit = effectiveTeam === 0 ? kitARef.current : kitBRef.current
-          const displayLabel = namesRef.current[p.id]?.trim() || `#${p.id}`
-          const isFocus = focusPlayerIdRef.current === p.id
+            teamOvRef.current[p.id] !== undefined ? teamOvRef.current[p.id] : p.team
+          const kit =
+            effectiveTeam === 2
+              ? GK_KIT
+              : effectiveTeam === 3
+                ? REF_KIT
+                : effectiveTeam === 0
+                  ? kitARef.current
+                  : kitBRef.current
+
+          const displayLabel =
+            namesRef.current[p.id]?.trim() ||
+            (effectiveTeam === 2 ? 'Kaleci' : effectiveTeam === 3 ? 'Hakem' : `#${p.id}`)
+          const isFocus = focusIdsRef.current.includes(p.id)
           const styleKey = `${kit.id}|${displayLabel}|${isFocus ? 1 : 0}`
 
           let rig = rigs.get(p.id)
@@ -836,8 +1192,9 @@ export default function Stadium3DViewer({
 
           rig.group.visible = true
           rig.group.position.set(x, 0, z)
+          rig.labelSprite.visible = effectiveTeam !== 3
 
-          if (effectiveTeam !== attTeam) {
+          if (effectiveTeam !== attTeam && effectiveTeam < 2) {
             defenderXs.push(x)
           }
 
@@ -857,8 +1214,8 @@ export default function Stadium3DViewer({
             rig.leftArm.rotation.x = -Math.sin(phase) * amp * 0.8
             rig.rightArm.rotation.x = Math.sin(phase) * amp * 0.8
 
-            rig.arrow.visible = true
-            const arrowScale = Math.max(0.85, Math.min(2.6, speedMag * 0.55))
+            rig.arrow.visible = effectiveTeam < 2
+            const arrowScale = Math.max(0.85, Math.min(2.4, speedMag * 0.45))
             rig.arrow.scale.set(1, 1, arrowScale)
           } else {
             rig.leftLeg.rotation.x *= 0.85
@@ -868,25 +1225,19 @@ export default function Stadium3DViewer({
             rig.arrow.visible = false
           }
 
-          // Odak oyuncusuna kamerada biraz daha fazla agirlik ver
-          const weight = isFocus ? 2.2 : 1.0
+          const weight = isFocus ? 2.2 : effectiveTeam === 3 ? 0.1 : 1.0
           sumX += x * weight
           sumZ += z * weight
           count += weight
         }
 
         for (const [id, rig] of rigs.entries()) {
-          if (!activeIds.has(id)) {
-            rig.group.visible = false
-          }
+          if (!activeIds.has(id)) rig.group.visible = false
         }
 
-        // Savunma hattini (son savunmacinin X hizasi) 3D sahada kesikli cizgiyle goster
         if (defenderXs.length >= 2) {
           defenderXs.sort((a, b) => a - b)
-          const lineX = attRight
-            ? defenderXs[defenderXs.length - 1]
-            : defenderXs[0]
+          const lineX = attRight ? defenderXs[defenderXs.length - 1] : defenderXs[0]
           defLine.visible = true
           defLine.position.x = lineX
         } else {
@@ -897,26 +1248,108 @@ export default function Stadium3DViewer({
           const bNext = frameB.ball
           const bx = bNext ? frameA.ball.x + (bNext.x - frameA.ball.x) * alpha : frameA.ball.x
           const bz = bNext ? frameA.ball.z + (bNext.z - frameA.ball.z) * alpha : frameA.ball.z
-          ballMesh.visible = true
-          ballMesh.position.set(bx, 0.34, bz)
-        } else {
-          ballMesh.visible = false
+          realBallPos = new THREE.Vector3(bx, 0.38, bz)
         }
 
         if (count > 0) {
-          const targetFocus = new THREE.Vector3(sumX / count, 1.2, sumZ / count)
-          focusSmooth.lerp(targetFocus, Math.min(1, dt * 3.5))
+          const avgX = sumX / count
+          const avgZ = sumZ / count
+          const zMode = zoneRef.current
+          if (zMode === 'penalty_left') {
+            focusSmooth.lerp(
+              new THREE.Vector3(Math.min(18, Math.max(7, avgX * 0.65 + 4.5)), 1.35, avgZ * 0.55 + PITCH_WID * 0.225),
+              Math.min(1, dt * 3.5),
+            )
+          } else if (zMode === 'penalty_right') {
+            focusSmooth.lerp(
+              new THREE.Vector3(Math.max(PITCH_LEN - 18, Math.min(PITCH_LEN - 7, avgX * 0.65 + 31.5)), 1.35, avgZ * 0.55 + PITCH_WID * 0.225),
+              Math.min(1, dt * 3.5),
+            )
+          } else {
+            focusSmooth.lerp(new THREE.Vector3(avgX, 1.2, avgZ), Math.min(1, dt * 3.5))
+          }
         }
       }
 
+      // ===== CANLI 3D TAKTIK OK & BOLGE ANIMASYONU =====
+      let eventBallPos: THREE.Vector3 | null = null
+      for (const v of eventVisuals) {
+        const ev = v.event
+        const active = tNow >= ev.start - 0.15 && tNow <= ev.end + 0.6
+        v.group.visible = active
+        if (!active) continue
+
+        const span = Math.max(0.4, ev.end - ev.start)
+        const rawProg = Math.max(0, Math.min(1, (tNow - ev.start) / (span * 0.72)))
+        const drawProg = Math.max(0.06, rawProg)
+        const fadeOut = tNow > ev.end ? Math.max(0, 1 - (tNow - ev.end) / 0.6) : 1
+
+        if (ev.type === 'zone' && v.zoneFill && v.zoneRing) {
+          const pulse = 0.94 + Math.sin(now * 0.006) * 0.07
+          v.zoneFill.scale.set(pulse, 1, pulse)
+          v.zoneRing.scale.set(pulse, 1, pulse)
+          ;(v.zoneFill.material as THREE.MeshBasicMaterial).opacity = 0.22 * fadeOut
+          ;(v.zoneRing.material as THREE.LineBasicMaterial).opacity = 0.88 * fadeOut
+          continue
+        }
+
+        if (v.curve && v.tube && v.head && v.totalIndices) {
+          // Yumusak progressive cizim (egri boyunca ok kendiliginden uzar!)
+          const drawCount = Math.floor((v.totalIndices * drawProg) / 6) * 6
+          v.tube.geometry.setDrawRange(0, Math.max(6, drawCount))
+          ;(v.tube.material as THREE.MeshBasicMaterial).opacity = 0.95 * fadeOut
+          if (v.shadowTube) {
+            v.shadowTube.geometry.setDrawRange(0, Math.max(6, drawCount))
+            ;(v.shadowTube.material as THREE.MeshBasicMaterial).opacity = 0.34 * fadeOut
+          }
+          const pt = v.curve.getPoint(drawProg)
+          const tangent = v.curve.getTangent(drawProg)
+          v.head.position.copy(pt)
+          v.head.lookAt(pt.clone().add(tangent))
+          ;(v.head.material as THREE.MeshBasicMaterial).opacity = fadeOut
+
+          // Top gercek karede yoksa aktif PAS / SUT oku boyunca topu ucur!
+          if (!realBallPos && (ev.type === 'pass' || ev.type === 'shot') && tNow <= ev.end + 0.1) {
+            eventBallPos = pt.clone()
+          }
+        }
+      }
+
+      if (realBallPos) {
+        ballGroup.visible = true
+        ballGroup.position.copy(realBallPos)
+        ballHalo.position.y = 0.08 - realBallPos.y
+      } else if (eventBallPos) {
+        ballGroup.visible = true
+        ballGroup.position.copy(eventBallPos)
+        ballHalo.position.y = 0.08 - eventBallPos.y
+      } else {
+        ballGroup.visible = false
+      }
+
+      // ===== BOLGEYE UYGUN 3D KAMERA ACILARI =====
       const desired = new THREE.Vector3()
       const preset = presetRef.current
+      const zMode = zoneRef.current
       if (preset === 'pozisyon360') {
-        desired.set(focusSmooth.x - 16, 13.5, focusSmooth.z + 24)
+        if (zMode === 'penalty_left') {
+          // Sol ceza sahasini ve kaleyi sinematik yayin acisiyla tam kadraja al!
+          desired.set(27, 14.5, PITCH_WID / 2 + 25)
+        } else if (zMode === 'penalty_right') {
+          desired.set(PITCH_LEN - 27, 14.5, PITCH_WID / 2 + 25)
+        } else {
+          desired.set(focusSmooth.x - 16, 13.5, focusSmooth.z + 24)
+        }
       } else if (preset === 'broadcast') {
-        desired.set(focusSmooth.x, 26, PITCH_WID + 24)
+        if (zMode === 'penalty_left') {
+          desired.set(14, 17, PITCH_WID + 14)
+        } else if (zMode === 'penalty_right') {
+          desired.set(PITCH_LEN - 14, 17, PITCH_WID + 14)
+        } else {
+          desired.set(focusSmooth.x, 26, PITCH_WID + 24)
+        }
       } else if (preset === 'topdown') {
-        desired.set(focusSmooth.x, 58, focusSmooth.z + 6)
+        desired.set(focusSmooth.x, zMode === 'midfield' ? 58 : 42, focusSmooth.z + 4)
       } else {
         const { yaw, pitch: pAng, dist } = orbitRef.current
         desired.set(
@@ -936,10 +1369,12 @@ export default function Stadium3DViewer({
 
     return () => {
       window.cancelAnimationFrame(animId)
+      rebuildEventsFnRef.current = null
       dom.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('resize', onResize)
+      for (const v of eventVisuals) disposeEventVisual(v)
       pitchTex.dispose()
       renderer.dispose()
     }
@@ -959,7 +1394,7 @@ export default function Stadium3DViewer({
         <div ref={mountRef} className="stadium-3d-canvas" id="stadium-3d-canvas" />
 
         <div className="stadium-overlay-top">
-          <span className="stadium-pill">3D STADYUM • 60 FPS</span>
+          <span className="stadium-pill">3D • {ZONE_LABELS[pitchZone]}</span>
           <button
             type="button"
             className={`voice-toggle-btn${voiceEnabled ? ' is-on' : ''}`}
@@ -973,7 +1408,6 @@ export default function Stadium3DViewer({
           </button>
         </div>
 
-        {/* Canli Pozisyon 360 Alt Yazi + 6 Segmentli Sari Ilerleme Cubugu */}
         <div className="stadium-subtitle-stack">
           <div className="stadium-subtitle-card">
             <span className="stadium-callout-tag">
@@ -983,16 +1417,10 @@ export default function Stadium3DViewer({
           </div>
           <div className="segment-progress-bar" aria-hidden="true">
             {Array.from({ length: 6 }).map((_, idx) => {
-              const segFill = Math.max(
-                0,
-                Math.min(1, progressRatio * 6 - idx),
-              )
+              const segFill = Math.max(0, Math.min(1, progressRatio * 6 - idx))
               return (
                 <div className="segment-track" key={idx}>
-                  <div
-                    className="segment-fill"
-                    style={{ width: `${segFill * 100}%` }}
-                  />
+                  <div className="segment-fill" style={{ width: `${segFill * 100}%` }} />
                 </div>
               )
             })}
@@ -1045,19 +1473,17 @@ export default function Stadium3DViewer({
         <button
           type="button"
           className="btn-secondary playback-speed-btn"
-          onClick={() =>
-            setSpeed((s) => (s === 1 ? 0.5 : s === 0.5 ? 1.5 : 1))
-          }
+          onClick={() => setSpeed((s) => (s === 1 ? 0.5 : s === 0.5 ? 1.5 : 1))}
         >
           {speed}×
         </button>
       </div>
 
-      {/* Pozisyon 360 Stüdyo: Gerçek Formalar, Oyuncu İsimleri ve Anlatım Düzenleyici */}
+      {/* Pozisyon 360 Stüdyo */}
       <div className="studio-box">
         <div className="options-collapse-head">
           <div>
-            <div className="studio-heading">Formalar, Oyuncu İsimleri ve Anlatım</div>
+            <div className="studio-heading">Çizimler, Formalar, İsimler ve Anlatım</div>
             <div className="panel-hint">
               Değişiklikler 3D sahneye ve Türkçe anlatıma anında yansır
             </div>
@@ -1073,6 +1499,112 @@ export default function Stadium3DViewer({
 
         {showStudio && (
           <div className="studio-body">
+            {/* Saha Bölgesi (Ceza sahası / Orta saha) */}
+            <div className="kit-section">
+              <div className="kit-label">Saha Bölgesi (Kamera Açısı)</div>
+              <div className="kit-chips">
+                {(['penalty_left', 'penalty_right', 'midfield'] as PitchZone[]).map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    className={`kit-chip${pitchZone === z ? ' is-selected' : ''}`}
+                    onClick={() => setPitchZone(z)}
+                  >
+                    {ZONE_LABELS[z]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Taktik Çizim Ekle (Pas / Koşu / Şut / Bölge) */}
+            <div className="kit-section">
+              <div className="kit-label">
+                Pozisyon Çizimleri ({tacticalEvents.length} aktif ok/bölge)
+              </div>
+              <div className="kit-chips">
+                {(['pass', 'run', 'shot', 'zone'] as TacticalEvent['type'][]).map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    className={`kit-chip${drawType === tp ? ' is-selected' : ''}`}
+                    onClick={() => setDrawType(tp)}
+                  >
+                    {EVENT_TYPE_LABEL[tp]}
+                  </button>
+                ))}
+              </div>
+
+              <div className="draw-form-row">
+                <select
+                  className="studio-mini-input"
+                  value={drawFromId}
+                  onChange={(e) => setDrawFromId(e.target.value)}
+                  aria-label="Başlangıç oyuncusu"
+                >
+                  {keyPlayers.map((kp) => (
+                    <option key={kp.id} value={kp.id}>
+                      {playerLabel(kp.id)}
+                    </option>
+                  ))}
+                </select>
+                {drawType !== 'zone' && drawType !== 'shot' && (
+                  <select
+                    className="studio-mini-input"
+                    value={drawToId}
+                    onChange={(e) => setDrawToId(e.target.value)}
+                    aria-label="Hedef"
+                  >
+                    <option value="goal">Kale</option>
+                    {keyPlayers.map((kp) => (
+                      <option key={kp.id} value={kp.id}>
+                        → {playerLabel(kp.id)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button type="button" className="btn-secondary draw-add-btn" onClick={handleAddDrawing}>
+                  + Çiz ({currentTime.toFixed(1)}sn)
+                </button>
+              </div>
+              <input
+                type="text"
+                maxLength={32}
+                placeholder="İsteğe bağlı çizim notu (ör. Savunma arkası pas)"
+                value={drawNote}
+                onChange={(e) => setDrawNote(e.target.value)}
+                className="studio-mini-input"
+              />
+
+              {tacticalEvents.length > 0 && (
+                <div className="event-chips-list">
+                  {tacticalEvents.map((ev) => (
+                    <div className="event-item-row" key={ev.id}>
+                      <button
+                        type="button"
+                        className="event-jump-btn"
+                        onClick={() => handleSeek(ev.start)}
+                      >
+                        <span className={`event-dot event-dot-${ev.type}`} />
+                        <span>
+                          {ev.label || EVENT_TYPE_LABEL[ev.type]} ({ev.start.toFixed(1)}–{ev.end.toFixed(1)}sn)
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="event-del-btn"
+                        title="Çizimi sil"
+                        onClick={() =>
+                          setTacticalEvents((prev) => prev.filter((item) => item.id !== ev.id))
+                        }
+                      >
+                        Sil
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Takım A Forma & İsim */}
             <div className="kit-section">
               <div className="kit-header-row">
@@ -1154,9 +1686,7 @@ export default function Stadium3DViewer({
                 <div className="player-name-grid">
                   {keyPlayers.map((kp) => {
                     const effTeam =
-                      teamOverrides[kp.id] !== undefined
-                        ? teamOverrides[kp.id]
-                        : kp.team
+                      teamOverrides[kp.id] !== undefined ? teamOverrides[kp.id] : kp.team
                     return (
                       <div className="player-edit-row" key={kp.id}>
                         <span className="player-id-tag">#{kp.id}</span>
@@ -1176,11 +1706,11 @@ export default function Stadium3DViewer({
                         <button
                           type="button"
                           className="team-flip-btn"
-                          title="Takım değiştir"
+                          title="Takım / Kaleci değiştir"
                           onClick={() =>
                             setTeamOverrides((prev) => ({
                               ...prev,
-                              [kp.id]: effTeam === 0 ? 1 : 0,
+                              [kp.id]: effTeam === 0 ? 1 : effTeam === 1 ? 2 : 0,
                             }))
                           }
                         >
@@ -1188,12 +1718,14 @@ export default function Stadium3DViewer({
                             className="color-dot"
                             style={{
                               backgroundColor:
-                                effTeam === 0
-                                  ? teamAKit.primary
-                                  : teamBKit.primary,
+                                effTeam === 2
+                                  ? GK_KIT.primary
+                                  : effTeam === 0
+                                    ? teamAKit.primary
+                                    : teamBKit.primary,
                             }}
                           />
-                          {effTeam === 0 ? 'A' : 'B'}
+                          {effTeam === 2 ? 'K' : effTeam === 0 ? 'A' : 'B'}
                         </button>
                       </div>
                     )
@@ -1235,11 +1767,7 @@ export default function Stadium3DViewer({
       </div>
 
       {trackingDownloadUrl && (
-        <a
-          href={trackingDownloadUrl}
-          download
-          className="btn-secondary unity-json-link"
-        >
+        <a href={trackingDownloadUrl} download className="btn-secondary unity-json-link">
           Unity / 3D Takip Verisini İndir (tracking.json)
         </a>
       )}

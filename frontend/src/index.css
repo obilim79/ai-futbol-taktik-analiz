@@ -1099,6 +1099,94 @@ body {
   width: 100%;
 }
 
+.draw-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.draw-form-row .studio-mini-input {
+  flex: 1;
+  min-width: 100px;
+}
+
+.draw-add-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+}
+
+.event-chips-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.event-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.event-jump-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.76rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.event-del-btn {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.event-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.event-dot-pass {
+  background: #facc15;
+}
+
+.event-dot-run {
+  background: #38bdf8;
+}
+
+.event-dot-shot {
+  background: #f97316;
+}
+
+.event-dot-zone {
+  background: #fde047;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35);
+}
+
 
 
 

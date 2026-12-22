@@ -102,6 +102,8 @@ class TeamClassifier:
     def __init__(self) -> None:
         self._samples_bgr: dict[int, list[np.ndarray]] = {}
         self._assignments: dict[int, int] = {}
+        self._gk_votes: dict[int, int] = {}
+        self._ref_votes: dict[int, int] = {}
         self.team_a_bgr: tuple[int, int, int] = TEAM_A_FALLBACK_BGR
         self.team_b_bgr: tuple[int, int, int] = TEAM_B_FALLBACK_BGR
         self._last_cluster_count: int = 0
@@ -110,8 +112,9 @@ class TeamClassifier:
         self,
         frame: np.ndarray,
         detections: list[tuple[int, tuple[float, float, float, float], float]],
+        pitch_x_by_id: dict[int, float] | None = None,
     ) -> None:
-        """Guncel karedeki her oyuncudan forma rengi ornegi toplar ve kumelemeyi gunceller."""
+        """Guncel karedeki her oyuncudan forma rengi ornegi toplar; kaleci ve hakemi ayirir."""
         updated = False
         for track_id, bbox, _ in detections:
             samples = self._samples_bgr.setdefault(track_id, [])
@@ -120,6 +123,24 @@ class TeamClassifier:
                 if bgr is not None:
                     samples.append(bgr)
                     updated = True
+                    # Parlak turuncu/sari/neon forma sinyali (kaleci veya hakem)
+                    hsv_px = cv2.cvtColor(
+                        np.uint8([[[int(np.clip(bgr[0], 0, 255)), int(np.clip(bgr[1], 0, 255)), int(np.clip(bgr[2], 0, 255))]]]),
+                        cv2.COLOR_BGR2HSV,
+                    )[0, 0]
+                    hue, sat, val = int(hsv_px[0]), int(hsv_px[1]), int(hsv_px[2])
+                    xm = pitch_x_by_id.get(track_id) if pitch_x_by_id else None
+                    # Turuncu (hue 4..20) kale yakininda -> guclu kaleci sinyali
+                    is_orange = 4 <= hue <= 21 and sat >= 115 and val >= 120
+                    # Parlak sari/limon (hue 22..36) -> hakem veya kaleci
+                    is_yellow = 22 <= hue <= 36 and sat >= 110 and val >= 135
+                    if xm is not None and (xm <= 12.5 or xm >= 92.5):
+                        if is_orange or is_yellow:
+                            self._gk_votes[track_id] = self._gk_votes.get(track_id, 0) + 2
+                    elif is_orange:
+                        self._gk_votes[track_id] = self._gk_votes.get(track_id, 0) + 1
+                    elif is_yellow:
+                        self._ref_votes[track_id] = self._ref_votes.get(track_id, 0) + 1
 
         total_obs = sum(len(v) for v in self._samples_bgr.values())
         if updated and (
@@ -129,13 +150,23 @@ class TeamClassifier:
             self._recluster()
             self._last_cluster_count = total_obs
 
+    def is_referee(self, track_id: int) -> bool:
+        return self._ref_votes.get(track_id, 0) >= 3 and self._gk_votes.get(track_id, 0) < 2
+
     def _recluster(self) -> None:
         ids: list[int] = []
         bgr_means: list[np.ndarray] = []
         lab_vecs: list[np.ndarray] = []
 
+        # Kaleci ve hakem adaylarini 2 takim k-means merkezlerinden disla
         for tid, samples in self._samples_bgr.items():
             if not samples:
+                continue
+            if self._gk_votes.get(tid, 0) >= 2:
+                self._assignments[tid] = 2  # Kaleci
+                continue
+            if self._ref_votes.get(tid, 0) >= 3:
+                self._assignments[tid] = 3  # Hakem
                 continue
             mean_bgr = np.mean(samples, axis=0).astype(np.float32)
             lab = cv2.cvtColor(
@@ -184,7 +215,6 @@ class TeamClassifier:
 
         kit_a = _snap_to_clean_kit_bgr(mean_a)
         kit_b = _snap_to_clean_kit_bgr(mean_b)
-        # Iki takim ayni palet rengine dustuyse yuksek kontrastli cift kullan
         if kit_a == kit_b:
             kit_a = TEAM_A_FALLBACK_BGR
             kit_b = TEAM_B_FALLBACK_BGR
@@ -203,7 +233,10 @@ class TeamClassifier:
         elif team_id == 1:
             kit = self.team_b_bgr
             shorts = (235, 240, 246) if sum(kit) < 420 else (38, 44, 54)
-        else:
+        elif team_id == 2:
             kit = GK_FALLBACK_BGR
             shorts = (36, 40, 48)
+        else:
+            kit = (40, 215, 250)  # Sari hakem
+            shorts = (32, 36, 44)
         return TeamAssignment(team_id=team_id, kit_bgr=kit, shorts_bgr=shorts)

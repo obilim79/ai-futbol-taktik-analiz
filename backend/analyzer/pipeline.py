@@ -151,10 +151,47 @@ class FootballTacticalAnalyzer:
                         )
 
                     pitch_region = pitch_detector.update(frame)
-                    detections = self.detector.track_frame(frame)
+                    # iPhone dikey ekran kayitlarindaki siyah/UI bantlari kirpip YOLO cozunurlugunu 2-3x artir
+                    crop_x1, crop_y1, crop_x2, crop_y2 = pitch_region.get_crop_box(
+                        proc_w, proc_h
+                    )
+                    if crop_x1 > 0 or crop_y1 > 0 or crop_x2 < proc_w or crop_y2 < proc_h:
+                        det_input = frame[crop_y1:crop_y2, crop_x1:crop_x2]
+                        raw_dets = self.detector.track_frame(det_input)
+                        from .detector import FrameDetections
+
+                        detections = FrameDetections(
+                            players=[
+                                (
+                                    tid,
+                                    (
+                                        bx1 + crop_x1,
+                                        by1 + crop_y1,
+                                        bx2 + crop_x1,
+                                        by2 + crop_y1,
+                                    ),
+                                    conf,
+                                )
+                                for tid, (bx1, by1, bx2, by2), conf in raw_dets.players
+                            ],
+                            balls=[
+                                (
+                                    (
+                                        bx1 + crop_x1,
+                                        by1 + crop_y1,
+                                        bx2 + crop_x1,
+                                        by2 + crop_y1,
+                                    ),
+                                    conf,
+                                )
+                                for (bx1, by1, bx2, by2), conf in raw_dets.balls
+                            ],
+                        )
+                    else:
+                        detections = self.detector.track_frame(frame)
 
                     # Gercek yesil saha net tespit edildiyse saha disi (tribun/ekran kaydi UI) tespitlerini ele
-                    if pitch_region.confidence >= 0.22:
+                    if pitch_region.confidence >= 0.10:
                         on_pitch_players = [
                             det
                             for det in detections.players
@@ -162,12 +199,19 @@ class FootballTacticalAnalyzer:
                                 (det[1][0] + det[1][2]) * 0.5, det[1][3]
                             )
                         ]
-                        # Eger filtreleme her seyi elediyse ham tespitleri koru (guvenli geri donus)
-                        filtered_players = on_pitch_players if on_pitch_players else detections.players
+                        filtered_players = (
+                            on_pitch_players if on_pitch_players else detections.players
+                        )
                     else:
                         filtered_players = detections.players
 
-                    team_classifier.observe(frame, filtered_players)
+                    pitch_x_by_id = {
+                        tid: pitch_region.to_pitch_meters((b[0] + b[2]) * 0.5, b[3])[0]
+                        for tid, b, _ in filtered_players
+                    }
+                    team_classifier.observe(
+                        frame, filtered_players, pitch_x_by_id=pitch_x_by_id
+                    )
                     active_players = state_manager.update(
                         frames_processed, filtered_players
                     )
@@ -180,8 +224,16 @@ class FootballTacticalAnalyzer:
                         xm, zm = pitch_region.to_pitch_meters(
                             p.smoothed_pos[0], p.smoothed_pos[1]
                         )
-                        vx_m = round((p.velocity[0] / pitch_region.width) * 85.0, 3)
-                        vz_m = round((p.velocity[1] / pitch_region.height) * 58.0, 3)
+                        vx_m = round(
+                            (p.velocity[0] / pitch_region.width)
+                            * pitch_region.meters_span_x,
+                            3,
+                        )
+                        vz_m = round(
+                            (p.velocity[1] / pitch_region.height)
+                            * pitch_region.meters_span_z,
+                            3,
+                        )
                         assign = team_classifier.get_assignment(p.track_id)
                         frame_players_3d.append(
                             {
@@ -197,10 +249,12 @@ class FootballTacticalAnalyzer:
                     ball_3d = None
                     if detections.balls:
                         bx1, _, bx2, by2 = detections.balls[0][0]
-                        bxm, bzm = pitch_region.to_pitch_meters(
-                            (bx1 + bx2) * 0.5, by2
-                        )
-                        ball_3d = {"x": bxm, "z": bzm}
+                        bcx, bcy = (bx1 + bx2) * 0.5, by2
+                        if pitch_region.confidence < 0.10 or pitch_region.contains_foot(
+                            bcx, bcy, margin_ratio=0.10
+                        ):
+                            bxm, bzm = pitch_region.to_pitch_meters(bcx, bcy)
+                            ball_3d = {"x": bxm, "z": bzm}
 
                     tracking_frames.append(
                         {
@@ -294,25 +348,42 @@ class FootballTacticalAnalyzer:
             )
 
         if tracking_output_path is not None:
-            from .tactical_narrator import generate_tactical_commentary
+            from .tactical_narrator import (
+                generate_tactical_commentary,
+                interpolate_ball_frames,
+            )
 
             t_path = Path(tracking_output_path)
             t_path.parent.mkdir(parents=True, exist_ok=True)
+            dominant_zone = pitch_detector.dominant_zone
+            goal_side = (
+                "left"
+                if dominant_zone == "penalty_left"
+                else "right"
+                if dominant_zone == "penalty_right"
+                else None
+            )
+            interpolate_ball_frames(tracking_frames)
             commentary = generate_tactical_commentary(
                 frames=tracking_frames,
                 duration_sec=actual_duration,
                 custom_title=(self.config.tactical_title or "").strip(),
+                pitch_zone=dominant_zone,
             )
             tracking_payload = {
-                "version": 2,
+                "version": 3,
                 "pitch": {"length_m": 105.0, "width_m": 68.0},
+                "pitch_zone": dominant_zone,
+                "goal_side": goal_side,
                 "fps": round(out_fps, 2),
                 "duration_sec": round(actual_duration, 2),
                 "title": commentary["headline"],
                 "teams": {
                     "0": {"name": "Takım A", "color": bgr_to_hex(team_classifier.team_a_bgr)},
                     "1": {"name": "Takım B", "color": bgr_to_hex(team_classifier.team_b_bgr)},
+                    "2": {"name": "Kaleci", "color": "#f97316"},
                 },
+                "events": commentary.get("events", []),
                 "commentary": commentary,
                 "frames": tracking_frames,
             }

@@ -82,7 +82,32 @@ export interface TrackingPlayerFrame {
 export interface TrackingFrame {
   t: number
   players: TrackingPlayerFrame[]
-  ball: { x: number; z: number } | null
+  ball: { x: number; z: number; interp?: boolean } | null
+}
+
+export interface Point2D {
+  x: number
+  z: number
+}
+
+export interface TacticalEvent {
+  id: string
+  type: 'pass' | 'run' | 'shot' | 'zone'
+  start: number
+  end: number
+  from_id?: number | null
+  to_id?: number | null
+  player_id?: number | null
+  from?: Point2D
+  to?: Point2D
+  points?: Point2D[]
+  x?: number
+  z?: number
+  rx?: number
+  rz?: number
+  label?: string
+  auto?: boolean
+  inferred?: boolean
 }
 
 export interface CommentaryBeat {
@@ -91,6 +116,7 @@ export interface CommentaryBeat {
   tag: string
   text: string
   focus_player_id: number | null
+  focus_ids?: number[]
 }
 
 export interface KeyPlayerInfo {
@@ -102,8 +128,10 @@ export interface KeyPlayerInfo {
 
 export interface TacticalCommentary {
   headline: string
+  pitch_zone?: 'penalty_left' | 'penalty_right' | 'midfield'
   attacking_team?: number
   attacking_right?: boolean
+  events?: TacticalEvent[]
   beats: CommentaryBeat[]
   key_players: KeyPlayerInfo[]
 }
@@ -111,10 +139,13 @@ export interface TacticalCommentary {
 export interface TrackingPayload {
   version: number
   pitch: { length_m: number; width_m: number }
+  pitch_zone?: 'penalty_left' | 'penalty_right' | 'midfield'
+  goal_side?: 'left' | 'right' | null
   fps: number
   duration_sec: number
   title: string
   teams: Record<string, { name: string; color: string }>
+  events?: TacticalEvent[]
   commentary?: TacticalCommentary
   frames: TrackingFrame[]
 }
