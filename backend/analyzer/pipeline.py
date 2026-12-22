@@ -21,6 +21,11 @@ from .video_io import (
 )
 
 ProgressCallback = Callable[[AnalysisProgress], None]
+CancelCheck = Callable[[], bool]
+
+
+class AnalysisCancelledError(Exception):
+    """Analiz kullanici veya yeni yukleme tarafindan iptal edildiginde firlatilir."""
 
 
 class FootballTacticalAnalyzer:
@@ -35,6 +40,7 @@ class FootballTacticalAnalyzer:
         input_path: str | Path,
         output_path: str | Path,
         on_progress: ProgressCallback | None = None,
+        should_cancel: CancelCheck | None = None,
     ) -> AnalysisResult:
         """Girilen futbol videosunu analiz eder ve taktik isaretli MP4 uretir."""
         start_time = time.perf_counter()
@@ -43,6 +49,9 @@ class FootballTacticalAnalyzer:
 
         if not in_path.exists():
             raise FileNotFoundError(f"Girdi videosu bulunamadi: {in_path}")
+
+        if should_cancel and should_cancel():
+            raise AnalysisCancelledError("Analiz iptal edildi.")
 
         self._emit(
             on_progress,
@@ -69,8 +78,13 @@ class FootballTacticalAnalyzer:
                 in_path, tmp_dir, max_duration_sec=self.config.max_duration_sec
             )
             meta = read_video_metadata(readable_path)
+            effective_max_dim = (
+                min(self.config.max_width, 720)
+                if self.detector.use_onnx
+                else self.config.max_width
+            )
             out_w, out_h = compute_output_dimensions(
-                meta.width, meta.height, self.config.max_width
+                meta.width, meta.height, effective_max_dim
             )
 
             max_frames = meta.frame_count
@@ -85,10 +99,11 @@ class FootballTacticalAnalyzer:
             if not cap.isOpened():
                 raise ValueError(f"Video akisi acilamadi: {in_path}")
 
-            # CPU uzerinde yuksek FPS (orn. 60fps iPhone kaydi) icin ses senkronunu koruyarak kare atla
+            # CPU uzerinde yuksek FPS icin ses senkronunu koruyarak kare atla
             frame_stride = 1
-            if self.detector.device == "cpu" and meta.fps > 22.0:
-                frame_stride = max(1, int(round(meta.fps / 15.0)))
+            target_cpu_fps = 10.0 if self.detector.use_onnx else 15.0
+            if self.detector.device == "cpu" and meta.fps > target_cpu_fps + 4.0:
+                frame_stride = max(1, int(round(meta.fps / target_cpu_fps)))
             out_fps = meta.fps / frame_stride
             expected_out_frames = (
                 max(1, (max_frames + frame_stride - 1) // frame_stride)
@@ -106,6 +121,8 @@ class FootballTacticalAnalyzer:
             raw_frame_idx = 0
             try:
                 while True:
+                    if should_cancel and should_cancel():
+                        raise AnalysisCancelledError("Analiz iptal edildi.")
                     if max_frames > 0 and raw_frame_idx >= max_frames:
                         break
                     ret, frame = cap.read()
@@ -144,7 +161,7 @@ class FootballTacticalAnalyzer:
                         max_simultaneous = active_n
 
                     # Ilerleme bilgisini duzenli raporla (%5 - %88 arasi kare isleme)
-                    if frames_processed == 1 or frames_processed % 3 == 0:
+                    if frames_processed == 1 or frames_processed % 2 == 0:
                         if expected_out_frames > 0:
                             ratio = min(1.0, frames_processed / expected_out_frames)
                             pct = 5.0 + ratio * 83.0
@@ -168,6 +185,9 @@ class FootballTacticalAnalyzer:
             finally:
                 cap.release()
                 writer.release()
+
+            if should_cancel and should_cancel():
+                raise AnalysisCancelledError("Analiz iptal edildi.")
 
             if frames_processed == 0:
                 raise ValueError("Videodan hicbir kare okunamadi.")

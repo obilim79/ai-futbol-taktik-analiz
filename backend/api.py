@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from backend.analyzer import AnalysisConfig, AnalysisProgress, FootballTacticalAnalyzer
 from backend.analyzer.detector import resolve_device
+from backend.analyzer.pipeline import AnalysisCancelledError
 from backend.analyzer.video_io import get_ffmpeg_bin
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -74,6 +76,7 @@ class JobRecord:
     )
     result: dict[str, Any] | None = None
     error: str | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def to_response(self) -> dict[str, Any]:
         return {
@@ -107,6 +110,20 @@ jobs_lock = threading.Lock()
 jobs_store: dict[str, JobRecord] = {}
 upload_sessions: dict[str, dict[str, Any]] = {}
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="taktik-worker")
+
+
+def _cancel_older_jobs(except_job_id: str | None = None) -> None:
+    """Yeni video yuklendiginde yarim kalan eski isleri aninda iptal eder."""
+    with jobs_lock:
+        for jid, existing in jobs_store.items():
+            if jid == except_job_id:
+                continue
+            if existing.status in ("queued", "processing"):
+                existing.cancel_event.set()
+                if existing.status == "queued":
+                    existing.status = "cancelled"
+                    existing.stage = "cancelled"
+                    existing.message = "Yeni video yuklendigi icin iptal edildi."
 
 
 def _sanitize_filename(raw_name: str) -> str:
@@ -145,7 +162,7 @@ def _cleanup_old_jobs() -> None:
         finished = [
             job
             for job in jobs_store.values()
-            if job.status in ("completed", "failed")
+            if job.status in ("completed", "failed", "cancelled")
         ]
         finished.sort(key=lambda j: j.created_ts)
 
@@ -171,7 +188,11 @@ def _cleanup_old_jobs() -> None:
 def _run_analysis_job(job_id: str) -> None:
     with jobs_lock:
         job = jobs_store.get(job_id)
-        if job is None:
+        if job is None or job.cancel_event.is_set():
+            if job is not None:
+                job.status = "cancelled"
+                job.stage = "cancelled"
+                job.message = "Analiz iptal edildi."
             return
         job.status = "processing"
         job.stage = "preparing"
@@ -197,6 +218,7 @@ def _run_analysis_job(job_id: str) -> None:
             input_path=job.input_path,
             output_path=job.output_path,
             on_progress=on_progress,
+            should_cancel=job.cancel_event.is_set,
         )
         with jobs_lock:
             current = jobs_store[job_id]
@@ -205,6 +227,13 @@ def _run_analysis_job(job_id: str) -> None:
             current.message = "Analiz tamamlandi! Video izlemeye ve indirmeye hazir."
             current.progress_percent = 100.0
             current.result = result.to_dict()
+    except AnalysisCancelledError:
+        with jobs_lock:
+            current = jobs_store.get(job_id)
+            if current is not None:
+                current.status = "cancelled"
+                current.stage = "cancelled"
+                current.message = "Analiz iptal edildi."
     except Exception as exc:
         with jobs_lock:
             current = jobs_store[job_id]
@@ -322,6 +351,7 @@ async def create_analysis_job(
         output_path=output_path,
         config=config,
     )
+    _cancel_older_jobs(except_job_id=job_id)
     with jobs_lock:
         jobs_store[job_id] = job
 
@@ -332,6 +362,7 @@ async def create_analysis_job(
 @app.post("/api/uploads/init")
 def init_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
     """Buyuk iPhone videolari icin parcali yukleme oturumu baslatir."""
+    _cancel_older_jobs()
     _cleanup_old_jobs()
 
     raw_filename = str(payload.get("filename") or "iphone_video.mov")
@@ -475,6 +506,7 @@ def complete_chunked_upload(
         output_path=session["output_path"],
         config=config,
     )
+    _cancel_older_jobs(except_job_id=upload_id)
     with jobs_lock:
         jobs_store[upload_id] = job
 
@@ -482,8 +514,47 @@ def complete_chunked_upload(
     return job.to_response()
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict[str, Any]:
+    """Devam eden veya siradaki analizi aninda iptal eder."""
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analiz gorevi bulunamadi.")
+        if job.status in ("queued", "processing"):
+            job.cancel_event.set()
+            if job.status == "queued":
+                job.status = "cancelled"
+                job.stage = "cancelled"
+                job.message = "Analiz iptal edildi."
+        return job.to_response()
+
+
 @app.get("/api/jobs/{job_id}")
-def get_job_status(job_id: str) -> dict[str, Any]:
+async def get_job_status(
+    job_id: str,
+    wait: float = Query(0.0, ge=0.0, le=5.0),
+) -> dict[str, Any]:
+    """Is durumunu doner; wait > 0 ise ilerleme degisene kadar bekleyerek Cloud Run CPU'sunu aktif tutar."""
+    with jobs_lock:
+        job = jobs_store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analiz gorevi bulunamadi.")
+        initial_sig = (job.status, job.current_frame, job.progress_percent)
+        if wait <= 0 or job.status not in ("queued", "processing"):
+            return job.to_response()
+
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.15)
+        with jobs_lock:
+            job = jobs_store.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Analiz gorevi bulunamadi.")
+            sig = (job.status, job.current_frame, job.progress_percent)
+            if sig != initial_sig or job.status not in ("queued", "processing"):
+                return job.to_response()
+
     with jobs_lock:
         job = jobs_store.get(job_id)
         if job is None:

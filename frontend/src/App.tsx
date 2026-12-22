@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  cancelAnalysisJob,
   checkBackendHealth,
   fetchJobStatus,
   getApiBaseUrl,
@@ -23,7 +24,7 @@ const DEFAULT_OPTIONS: AnalysisOptions = {
   drawHud: true,
   preserveAudio: true,
   confThreshold: 0.25,
-  maxDurationSec: 30,
+  maxDurationSec: 15,
 }
 
 const DURATION_CHOICES = [
@@ -72,7 +73,7 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const pollTimerRef = useRef<number | null>(null)
+  const activePollTokenRef = useRef<number>(0)
 
   const verifyConnection = useCallback(async (targetUrl?: string) => {
     setServerStatus('checking')
@@ -97,7 +98,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl)
-      if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current)
+      activePollTokenRef.current += 1
     }
   }, [previewUrl])
 
@@ -137,14 +138,23 @@ export default function App() {
   }
 
   const stopPolling = () => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current)
-      pollTimerRef.current = null
+    activePollTokenRef.current += 1
+  }
+
+  const handleCancelAnalysis = async () => {
+    stopPolling()
+    const currentJobId = job?.job_id
+    setPhase('idle')
+    setJob(null)
+    setErrorMsg(null)
+    if (currentJobId) {
+      await cancelAnalysisJob(currentJobId)
     }
   }
 
   const handleStartAnalysis = async () => {
     if (!selectedFile) return
+    stopPolling()
     setErrorMsg(null)
     setJob(null)
     setUploadProgress({ percent: 0, loadedBytes: 0, totalBytes: selectedFile.size })
@@ -160,38 +170,42 @@ export default function App() {
       setJob(createdJob)
       setPhase('analyzing')
 
-      stopPolling()
-      pollTimerRef.current = window.setInterval(async () => {
-        try {
-          const latest = await fetchJobStatus(createdJob.job_id)
-          setJob(latest)
-          if (latest.status === 'completed') {
-            stopPolling()
-            setPhase('completed')
-          } else if (latest.status === 'failed') {
-            stopPolling()
-            setPhase('idle')
-            setErrorMsg(latest.error || latest.message || 'Analiz başarısız oldu.')
-          }
-        } catch (pollErr) {
-          stopPolling()
-          setPhase('idle')
-          setErrorMsg(
-            pollErr instanceof Error ? pollErr.message : 'Durum takibi kesildi.',
-          )
+      const myToken = activePollTokenRef.current + 1
+      activePollTokenRef.current = myToken
+
+      // Ardisik uzun yoklama (long-poll ?wait=2) Cloud Run CPU'sunu kesintisiz %100 aktif tutar
+      while (activePollTokenRef.current === myToken) {
+        const latest = await fetchJobStatus(createdJob.job_id, 2)
+        if (activePollTokenRef.current !== myToken) break
+        setJob(latest)
+
+        if (latest.status === 'completed') {
+          setPhase('completed')
+          break
         }
-      }, 900)
+        if (latest.status === 'cancelled') {
+          setPhase('idle')
+          break
+        }
+        if (latest.status === 'failed') {
+          setPhase('idle')
+          setErrorMsg(latest.error || latest.message || 'Analiz başarısız oldu.')
+          break
+        }
+      }
     } catch (err) {
       setPhase('idle')
-      setShowServerConfig(true)
       setErrorMsg(
-        err instanceof Error ? err.message : 'Video yüklenirken hata oluştu.',
+        err instanceof Error ? err.message : 'Video işlenirken hata oluştu.',
       )
     }
   }
 
   const handleReset = () => {
     stopPolling()
+    if (job?.job_id && phase === 'analyzing') {
+      void cancelAnalysisJob(job.job_id)
+    }
     if (previewUrl) URL.revokeObjectURL(previewUrl)
     setSelectedFile(null)
     setPreviewUrl(null)
@@ -274,7 +288,7 @@ export default function App() {
             />
             <span className="server-status-text" id="server-status-text">
               {serverStatus === 'online'
-                ? `Analiz Sunucusu Hazır • v2${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
+                ? `Analiz Sunucusu Hazır • v3${serverHealth?.device === 'cuda' ? ' • GPU' : ''}`
                 : serverStatus === 'checking'
                   ? 'Sunucu kontrol ediliyor...'
                   : 'Sunucu bağlantısı gerekli'}
@@ -499,6 +513,17 @@ export default function App() {
               </div>
             </div>
           )}
+
+          <div className="action-row">
+            <button
+              type="button"
+              id="cancel-analysis-btn"
+              className="btn-secondary"
+              onClick={handleCancelAnalysis}
+            >
+              Analizi İptal Et
+            </button>
+          </div>
         </section>
       )}
 

@@ -250,9 +250,13 @@ export async function uploadVideoForAnalysis(
   return (await completeRes.json()) as JobStatusResponse
 }
 
-export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> {
+export async function fetchJobStatus(
+  jobId: string,
+  waitSec = 2,
+): Promise<JobStatusResponse> {
+  const qs = waitSec > 0 ? `?wait=${waitSec}` : ''
   const response = await fetch(
-    resolveApiUrl(`/api/jobs/${encodeURIComponent(jobId)}`),
+    resolveApiUrl(`/api/jobs/${encodeURIComponent(jobId)}${qs}`),
     {
       cache: 'no-store',
     },
@@ -261,4 +265,14 @@ export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> 
     throw new Error(`Durum sorgulanamadı (HTTP ${response.status}).`)
   }
   return (await response.json()) as JobStatusResponse
+}
+
+export async function cancelAnalysisJob(jobId: string): Promise<void> {
+  try {
+    await fetch(resolveApiUrl(`/api/jobs/${encodeURIComponent(jobId)}/cancel`), {
+      method: 'POST',
+    })
+  } catch {
+    // iptal istegi basarisiz olsa bile yerel ekrani sifirla
+  }
 }

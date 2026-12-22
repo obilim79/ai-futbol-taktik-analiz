@@ -51,7 +51,7 @@ export interface AnalysisResult {
 
 export interface JobStatusResponse {
   job_id: string
-  status: 'queued' | 'processing' | 'completed' | 'failed'
+  status: 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled'
   stage: string
   message: string
   progress_percent: number
